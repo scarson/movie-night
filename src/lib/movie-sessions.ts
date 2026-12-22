@@ -106,10 +106,9 @@ export async function createMovieSession(
   const memberIds = memberRows.map((row) => row.user_id);
 
   if (!memberIds.includes(args.userId)) throw new NotGroupMemberError();
+  // Read only for the ids in memberIds, so a flag for anyone else does nothing:
+  // the form may have been opened before that person left.
   const flags = args.memberFlags ?? {};
-  for (const flaggedId of Object.keys(flags)) {
-    if (!memberIds.includes(flaggedId)) throw new NotGroupMemberError();
-  }
 
   const sessionId = crypto.randomUUID();
   const now = new Date().toISOString();

@@ -365,18 +365,20 @@ describe("createMovieSession", () => {
     await expect(newSession(db, { groupId: "nope" })).rejects.toBeInstanceOf(NotGroupMemberError);
   });
 
-  it("rejects memberFlags whose keys are not members of the group", async () => {
+  it("ignores memberFlags for someone who is not in the group, as after they leave mid-ritual", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");
     await seedUser(db, "u2", "Alex");
     await seedUser(db, "outsider", "Mallory");
     await seedGroupWithMembers(db, "grp1", ["u1", "u2"]);
 
-    await expect(
-      newSession(db, { memberFlags: { outsider: { roughDay: true } } })
-    ).rejects.toBeInstanceOf(NotGroupMemberError);
-    const { results } = await db.prepare("SELECT * FROM movie_sessions").all();
-    expect(results).toHaveLength(0);
+    await newSession(db, { memberFlags: { outsider: { roughDay: true } } });
+
+    const { results } = await db.prepare("SELECT user_id, rough_day FROM session_members ORDER BY user_id").all();
+    expect(results).toEqual([
+      { user_id: "u1", rough_day: 0 },
+      { user_id: "u2", rough_day: 0 },
+    ]);
   });
 
   it("creates a solo session via the on-demand personal group when groupId is null", async () => {
