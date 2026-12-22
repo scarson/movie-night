@@ -5,6 +5,7 @@
 import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthRetry } from "@/components/auth-gate";
 import { googleSignInUrl } from "@/components/auth-provider";
 import { primaryButtonClasses } from "@/components/control-classes";
 
@@ -16,7 +17,7 @@ export default function JoinPage({
   params: Promise<{ code: string }>;
 }) {
   const { code } = use(params);
-  const { user, loading } = useAuth();
+  const { user, loading, failed } = useAuth();
   const [joined, setJoined] = useState<{ id: string; name: string } | null>(null);
   // `terminal` separates "this code will never work" from "that didn't work just
   // now". Only the first earns advice about the link itself.
@@ -94,7 +95,9 @@ export default function JoinPage({
             {code}
           </p>
 
-          {loading ? null : user ? (
+          {failed ? (
+            <AuthRetry />
+          ) : loading ? null : user ? (
             <>
               <p className="mt-lg max-w-[42ch] text-base text-ash">
                 Joining adds you to the group and shares your taste profile with

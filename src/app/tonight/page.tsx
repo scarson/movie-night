@@ -4,8 +4,8 @@
 
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
 import {
   GroupPicker,
   defaultGroupSelection,
@@ -18,17 +18,10 @@ import {
 } from "@/components/control-classes";
 
 export default function Tonight() {
-  const { user, loading } = useAuth();
-  const router = useRouter();
+  const { user } = useAuth();
   const [groups, setGroups] = useState<GroupOption[] | null>(null);
   const [groupsFailed, setGroupsFailed] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!loading && !user) {
-      router.replace("/");
-    }
-  }, [loading, user, router]);
 
   useEffect(() => {
     if (!user) return;
@@ -52,7 +45,7 @@ export default function Tonight() {
     };
   }, [user]);
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
 
   // Google's `name` claim is optional, so the stored name can be empty.
   const firstName = user.name.trim().split(" ")[0];

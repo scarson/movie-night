@@ -7,8 +7,9 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 
 export function Nav() {
-  const { user, loading, signIn, signOut } = useAuth();
+  const { user, loading, failed, signIn, signOut } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -33,79 +34,92 @@ export function Nav() {
     };
   }, [menuOpen]);
 
-  return (
-    <header className="mx-auto flex h-16 w-full max-w-[680px] items-center justify-between px-md">
-      <Link
-        href="/"
-        className="flex min-h-11 items-center font-display text-xl font-semibold italic text-cream"
-      >
-        Movie Night
-      </Link>
+  const leave = async () => {
+    setMenuOpen(false);
+    // The item just pressed unmounts with the menu; if the sign-out fails, the
+    // keyboard user is still on this page and needs somewhere to be.
+    menuButtonRef.current?.focus();
+    setSignOutError(null);
+    setSignOutError(await signOut());
+  };
 
-      {loading ? null : user ? (
-        <div className="relative" ref={menuRef}>
+  return (
+    <>
+      <header className="mx-auto flex h-16 w-full max-w-[680px] items-center justify-between px-md">
+        <Link
+          href="/"
+          className="flex min-h-11 items-center font-display text-xl font-semibold italic text-cream"
+        >
+          Movie Night
+        </Link>
+
+        {loading || failed ? null : user ? (
+          <div className="relative" ref={menuRef}>
+            <button
+              type="button"
+              ref={menuButtonRef}
+              aria-haspopup="menu"
+              aria-expanded={menuOpen}
+              onClick={() => setMenuOpen((open) => !open)}
+              className="flex min-h-11 items-center gap-sm rounded-control px-sm text-sm font-medium text-cream hover:text-warm-white"
+            >
+              {user.avatarUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element -- Google avatar URL; no image optimization on Workers
+                <img
+                  src={user.avatarUrl}
+                  alt=""
+                  referrerPolicy="no-referrer"
+                  className="h-7 w-7 rounded-pill"
+                />
+              ) : (
+                <span
+                  aria-hidden="true"
+                  className="flex h-7 w-7 items-center justify-center rounded-pill bg-charcoal text-sm text-ash"
+                >
+                  {user.name.charAt(0)}
+                </span>
+              )}
+              {user.name}
+            </button>
+            {menuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full z-10 mt-xs w-44 rounded-panel border border-slate bg-charcoal py-sm"
+              >
+                <Link
+                  href="/profile"
+                  role="menuitem"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex min-h-11 items-center px-md text-sm text-cream hover:bg-slate/50"
+                >
+                  Profile
+                </Link>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void leave()}
+                  className="flex min-h-11 w-full items-center px-md text-left text-sm text-cream hover:bg-slate/50"
+                >
+                  Sign out
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
           <button
             type="button"
-            ref={menuButtonRef}
-            aria-haspopup="menu"
-            aria-expanded={menuOpen}
-            onClick={() => setMenuOpen((open) => !open)}
-            className="flex min-h-11 items-center gap-sm rounded-control px-sm text-sm font-medium text-cream hover:text-warm-white"
+            onClick={() => signIn()}
+            className="flex min-h-11 items-center text-sm font-medium text-amber hover:text-warm-white"
           >
-            {user.avatarUrl ? (
-              // eslint-disable-next-line @next/next/no-img-element -- Google avatar URL; no image optimization on Workers
-              <img
-                src={user.avatarUrl}
-                alt=""
-                referrerPolicy="no-referrer"
-                className="h-7 w-7 rounded-pill"
-              />
-            ) : (
-              <span
-                aria-hidden="true"
-                className="flex h-7 w-7 items-center justify-center rounded-pill bg-charcoal text-sm text-ash"
-              >
-                {user.name.charAt(0)}
-              </span>
-            )}
-            {user.name}
+            Sign in
           </button>
-          {menuOpen && (
-            <div
-              role="menu"
-              className="absolute right-0 top-full z-10 mt-xs w-44 rounded-panel border border-slate bg-charcoal py-sm"
-            >
-              <Link
-                href="/profile"
-                role="menuitem"
-                onClick={() => setMenuOpen(false)}
-                className="flex min-h-11 items-center px-md text-sm text-cream hover:bg-slate/50"
-              >
-                Profile
-              </Link>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  void signOut();
-                }}
-                className="flex min-h-11 w-full items-center px-md text-left text-sm text-cream hover:bg-slate/50"
-              >
-                Sign out
-              </button>
-            </div>
-          )}
-        </div>
-      ) : (
-        <button
-          type="button"
-          onClick={() => signIn()}
-          className="flex min-h-11 items-center text-sm font-medium text-amber hover:text-warm-white"
-        >
-          Sign in
-        </button>
+        )}
+      </header>
+      {signOutError !== null && (
+        <p role="alert" className="mx-auto w-full max-w-[680px] px-md text-sm text-ember">
+          {signOutError}
+        </p>
       )}
-    </header>
+    </>
   );
 }

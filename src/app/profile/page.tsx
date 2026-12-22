@@ -5,6 +5,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
 import { ProfileEditor, type ProfileDraft } from "@/components/profile-editor";
 import { ToggleRow } from "@/components/toggle-row";
 import type { TitleRef } from "@/components/title-search";
@@ -47,7 +48,7 @@ function Section({
 }
 
 export default function ProfilePage() {
-  const { user, loading, signOut } = useAuth();
+  const { user, signOut } = useAuth();
   const router = useRouter();
 
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
@@ -57,6 +58,7 @@ export default function ProfilePage() {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState<string | null>(null);
 
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmWord, setConfirmWord] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -73,10 +75,6 @@ export default function ProfilePage() {
     reducedMotionSnapshot,
     reducedMotionServerSnapshot
   );
-
-  useEffect(() => {
-    if (!loading && !user) router.replace("/");
-  }, [loading, user, router]);
 
   // ReducedMotionBoot already does this app-wide, but the page that OWNS the
   // setting should not read a stale switch if it is ever mounted without it.
@@ -111,7 +109,7 @@ export default function ProfilePage() {
     };
   }, [user]);
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
 
   const save = async () => {
     if (draft === null) return;
@@ -143,6 +141,11 @@ export default function ProfilePage() {
       setDeleteError("We couldn't delete your account just now.");
       setDeleting(false);
     }
+  };
+
+  const leave = async () => {
+    setSignOutError(null);
+    setSignOutError(await signOut());
   };
 
   const closeConfirm = () => {
@@ -226,7 +229,7 @@ export default function ProfilePage() {
       <Section title="Account">
         <p className="mt-sm text-base text-cream">{user.email}</p>
         <div className="mt-lg flex flex-wrap gap-md">
-          <button type="button" onClick={() => void signOut()} className={secondaryButtonClasses}>
+          <button type="button" onClick={() => void leave()} className={secondaryButtonClasses}>
             Sign out
           </button>
           {!confirming && (
@@ -240,6 +243,11 @@ export default function ProfilePage() {
             </button>
           )}
         </div>
+        {signOutError !== null && (
+          <p role="alert" className="mt-md text-sm text-ember">
+            {signOutError}
+          </p>
+        )}
 
         {confirming && (
           <div className="mt-lg rounded-panel border border-ember p-lg">

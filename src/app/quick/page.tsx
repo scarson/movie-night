@@ -6,6 +6,7 @@ import { Suspense, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
 import { Chip } from "@/components/chip";
 import { MemberAvatars } from "@/components/group-picker";
 import { PhasedLoading } from "@/components/phased-loading";
@@ -34,7 +35,7 @@ const QUICK_TAGS = [
 const MAX_QUICK_TAGS = 3;
 
 function Quick() {
-  const { user, loading } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
   const groupId = useSearchParams().get("group");
 
@@ -52,10 +53,6 @@ function Quick() {
   );
   const errorHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const tagsLabelId = useId();
-
-  useEffect(() => {
-    if (!loading && !user) router.replace("/");
-  }, [loading, user, router]);
 
   // The CTA the user was on unmounts with the error screen; without this the
   // focus ring falls off onto <body>.
@@ -82,7 +79,7 @@ function Quick() {
     };
   }, [user, groupId]);
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
 
   const others = (group?.members ?? []).filter((m) => m.userId !== user.userId);
   const atTagLimit = moodVibes.length >= MAX_QUICK_TAGS;

@@ -6,6 +6,7 @@ import { Suspense, use, useCallback, useEffect, useId, useRef, useState } from "
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
 import { PhasedLoading } from "@/components/phased-loading";
 import { TasteMap } from "@/components/taste-map";
 import { RankedList, type Rating } from "@/components/ranked-list";
@@ -36,7 +37,7 @@ type TabId = (typeof TABS)[number]["id"];
 
 function Results({ params }: { params: Promise<{ sessionId: string }> }) {
   const { sessionId } = use(params);
-  const { user, loading } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
 
   const [results, setResults] = useState<SessionResults | null>(null);
@@ -55,10 +56,6 @@ function Results({ params }: { params: Promise<{ sessionId: string }> }) {
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const errorHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const tabBaseId = useId();
-
-  useEffect(() => {
-    if (!loading && !user) router.replace("/");
-  }, [loading, user, router]);
 
   useEffect(() => {
     if (!user) return;
@@ -108,7 +105,7 @@ function Results({ params }: { params: Promise<{ sessionId: string }> }) {
     [sessionId]
   );
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
 
   if (loadError === "missing") {
     return (

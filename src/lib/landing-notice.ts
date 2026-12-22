@@ -16,6 +16,8 @@ const NOTICES = {
   missing_claims: GOOGLE_FAILED,
   user_not_found: OUR_SIDE,
   db_error: OUR_SIDE,
+  session_not_ended:
+    "You're signed out in this browser, but we couldn't close the session on our side. It will expire on its own.",
 } as const;
 
 export type LandingNoticeCode = keyof typeof NOTICES;

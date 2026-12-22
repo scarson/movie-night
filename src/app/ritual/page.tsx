@@ -6,6 +6,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
 import { MemberAvatars } from "@/components/group-picker";
 import { PhasedLoading } from "@/components/phased-loading";
 import { ProgressSteps } from "@/components/progress-steps";
@@ -28,7 +29,7 @@ import { primaryButtonClasses, secondaryButtonClasses } from "@/components/contr
 const EMPTY_MEMBERS: Member[] = [];
 
 function Ritual() {
-  const { user, loading } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
   const groupId = useSearchParams().get("group");
 
@@ -56,10 +57,6 @@ function Ritual() {
     null
   );
   const errorHeadingRef = useRef<HTMLHeadingElement | null>(null);
-
-  useEffect(() => {
-    if (!loading && !user) router.replace("/");
-  }, [loading, user, router]);
 
   // The CTA the user was on unmounts with the error screen; without this the
   // focus ring falls off onto <body>.
@@ -102,7 +99,7 @@ function Ritual() {
     };
   }, [user, groupId]);
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
 
   if (loadError !== null) {
     return (
