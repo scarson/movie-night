@@ -6,11 +6,18 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
 import { chunk, D1_IN_CHUNK_SIZE } from "@/lib/db";
 import { RATE_LIMITS, claimRateLimitSlot } from "@/lib/rate-limit";
-import { searchMovies, searchResultsToSummaries, type SearchSummary } from "@/lib/tmdb";
+import {
+  TMDB_TIMEOUT_MS,
+  searchMovies,
+  searchResultsToSummaries,
+  type SearchSummary,
+} from "@/lib/tmdb";
 
 const LOCAL_LIMIT = 10;
 const MIN_QUERY_CHARS = 2;
 const TMDB_FALLBACK_THRESHOLD = 3;
+/** How long a list worth showing waits for TMDB to add the exact title. */
+const TMDB_EXACT_TITLE_TIMEOUT_MS = 1_000;
 /** Covers a full profile in one call: comfort titles (≤50) plus watchlist (≤50). */
 const MAX_RESOLVED_IDS = 100;
 const QUICK_PICK_LIMIT = 12;
@@ -153,7 +160,11 @@ export async function GET(request: NextRequest) {
     // same shape it already shows during a TMDB outage.
     if (needsTmdb && (await claimRateLimitSlot(db, RATE_LIMITS.titleSearch, user.userId))) {
       try {
-        const tmdbResults = searchResultsToSummaries(await searchMovies(query, env.TMDB_API_TOKEN));
+        const timeoutMs =
+          results.length < TMDB_FALLBACK_THRESHOLD ? TMDB_TIMEOUT_MS : TMDB_EXACT_TITLE_TIMEOUT_MS;
+        const tmdbResults = searchResultsToSummaries(
+          await searchMovies(query, env.TMDB_API_TOKEN, fetch, timeoutMs)
+        );
         const seen = new Set(results.map((r) => r.tmdbId));
         for (const summary of tmdbResults) {
           if (seen.has(summary.tmdbId)) continue;

@@ -208,14 +208,15 @@ async function tmdbGet<T>(
   path: string,
   params: Record<string, string | number | boolean>,
   token: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = TMDB_TIMEOUT_MS
 ): Promise<T> {
   const url = new URL(`${TMDB_BASE_URL}${path}`);
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, String(value));
   }
 
-  const signal = AbortSignal.timeout(TMDB_TIMEOUT_MS);
+  const signal = AbortSignal.timeout(timeoutMs);
   try {
     const response = await fetchImpl(url.toString(), {
       headers: {
@@ -233,7 +234,7 @@ async function tmdbGet<T>(
   } catch (err) {
     // A plain Error, not a TmdbError: no status came back for a caller to act on.
     if (signal.aborted) {
-      throw new Error(`TMDB request timed out after ${TMDB_TIMEOUT_MS}ms: ${path}`, { cause: err });
+      throw new Error(`TMDB request timed out after ${timeoutMs}ms: ${path}`, { cause: err });
     }
     throw err;
   }
@@ -275,7 +276,8 @@ export async function fetchMovieDetail(
 export async function searchMovies(
   query: string,
   token: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = TMDB_TIMEOUT_MS
 ): Promise<TmdbSearchResponse> {
-  return tmdbGet<TmdbSearchResponse>("/search/movie", { query }, token, fetchImpl);
+  return tmdbGet<TmdbSearchResponse>("/search/movie", { query }, token, fetchImpl, timeoutMs);
 }

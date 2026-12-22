@@ -271,6 +271,23 @@ describe("GET /api/titles/search", () => {
     expect(String(errorSpy.mock.calls[0][1])).toContain("500");
     errorSpy.mockRestore();
   });
+  it.each([
+    ["briefly when the catalog already has a list to show", 3, 1_000],
+    ["for the full deadline when it does not", 2, 4_000],
+  ])("waits on TMDB %s", async (_case, localHits, expected) => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1");
+    for (let i = 1; i <= localHits; i++) await seedTitle(db, i, `Alien ${i}`);
+    stubTmdbSearch([{ id: 348, title: "Alien" }]);
+    const deadline = vi.spyOn(AbortSignal, "timeout");
+
+    await search("alien");
+
+    expect(deadline.mock.calls).toEqual([[expected]]);
+    deadline.mockRestore();
+  });
+
   describe("per-user TMDB fallback rate limit", () => {
     function seedFallbacks(db: D1Database, key: string, count: number, at: string) {
       const rows = [];
