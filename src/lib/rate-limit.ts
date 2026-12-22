@@ -118,3 +118,18 @@ export async function claimRateLimitSlot(
   }
   return true;
 }
+
+/** Gives back the key's latest slot, for a claim whose work was then refused. */
+export async function releaseRateLimitSlot(
+  db: D1Database,
+  rule: RateLimitRule,
+  key: string
+): Promise<void> {
+  await db
+    .prepare(
+      `DELETE FROM rate_limit_log
+       WHERE id = (SELECT MAX(id) FROM rate_limit_log WHERE scope = ? AND key = ?)`
+    )
+    .bind(rule.scope, key)
+    .run();
+}

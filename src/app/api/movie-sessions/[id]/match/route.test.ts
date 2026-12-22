@@ -445,6 +445,30 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     expect(keepLine).not.toContain("Inception");
   });
 
+  it("does not ask to keep a film that a dealbreaker added since has ruled out", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    await db.prepare("UPDATE titles SET genres = '[\"Horror\"]' WHERE tmdb_id = 27205").run();
+    const create = stubAnthropic([
+      modelReply(validResponse([27205, 155, 603])),
+      modelReply(validResponse([155, 603, 550])),
+    ]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await postMatch(sessionId, "u1");
+    await seedProfile(db, "u2", "[]", "[]");
+    await db.prepare("UPDATE profiles SET dealbreakers = '[\"Horror\"]' WHERE user_id = 'u2'").run();
+    const response = await postMatch(sessionId, "u1", { keptTmdbIds: [27205, 155] });
+    logSpy.mockRestore();
+
+    expect(response.status).toBe(200);
+    const { system } = create.mock.calls[1][0] as { system: string };
+    const keepLine = system.split("\n").find((line) => line.includes("KEEP"))!;
+    expect(keepLine).toContain("The Dark Knight (tmdbId 155)");
+    expect(keepLine).not.toContain("Inception");
+  });
+
   it("rejects round 11 with 429 round_limit and the locked message, without calling the model", async () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
@@ -496,6 +520,19 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       expect(second.status).toBe(429);
       expect((await second.json<Record<string, string>>()).kind).toBe("monthly_cap");
       expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not use up anyone's own daily allowance when it refuses them", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "0"), ctx: {} } as never);
+      const sessionId = await setup(db);
+      const earlier = new Date(Date.now() - 60_000).toISOString();
+      await db.prepare("INSERT INTO rate_limit_log (scope, key, at) VALUES ('match', 'u1', ?)").bind(earlier).run();
+
+      expect((await postMatch(sessionId, "u1")).status).toBe(429);
+
+      const { results } = await db.prepare("SELECT scope, key, at FROM rate_limit_log").all();
+      expect(results).toEqual([{ scope: "match", key: "u1", at: earlier }]);
     });
 
     it("is not drawn down by someone already over their own daily limit", async () => {

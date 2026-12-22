@@ -15,7 +15,7 @@ import {
 import { isGroupMember } from "@/lib/groups";
 import { readJsonObject } from "@/lib/json-body";
 import { logEvent } from "@/lib/log";
-import { RATE_LIMITS, claimRateLimitSlot, monthlyMatchLimit } from "@/lib/rate-limit";
+import { RATE_LIMITS, claimRateLimitSlot, monthlyMatchLimit, releaseRateLimitSlot } from "@/lib/rate-limit";
 import {
   getSessionForMember,
   getMatchRoundContext,
@@ -113,7 +113,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       await getMatchRoundContext(db, id);
 
     // Round limit. Plain SELECT-then-insert: the TOCTOU race is ACCEPTED per
-    // eng review — blast radius is one extra ~$0.04 call; no locking.
+    // eng review; no locking. Requests sent together all read the same round, so
+    // what bounds the extra calls is the caller's daily limit, claimed below.
     if (round > MAX_ROUNDS_PER_SESSION) {
       return withAuthHeaders(
         NextResponse.json(
@@ -140,16 +141,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // This round's removals lead: the prompt's exclusion list is capped from the
     // front, and the films the group just rejected are the ones it must name.
     const allRemovedIds = [...new Set([...acceptedRemovedIds, ...accumulatedRemovedIds])];
-    // Two people can hold the same results link a round apart. A rejection
-    // outlasts a heart from the older screen, or the prompt would order the
-    // same film both kept and excluded.
-    const acceptedKeptIds = keptTmdbIds.filter(
-      (tmdbId) => shownIds.has(tmdbId) && !allRemovedIds.includes(tmdbId)
-    );
     const previousRoundIds = shownRounds[0] ?? [];
     const earlierRoundIds = [...shownIds].filter((tmdbId) => !previousRoundIds.includes(tmdbId));
 
     const candidates = await selectCandidates(db, members, session.discoverNew, new Set(allRemovedIds));
+    // Kept means "recommend it again", which only a candidate can be. The heart
+    // may come from a screen a round behind someone else's rejection, or predate
+    // a dealbreaker, and the prompt would then demand a film it also forbids.
+    const candidateIds = new Set(candidates.map((c) => c.tmdbId));
+    const acceptedKeptIds = keptTmdbIds.filter(
+      (tmdbId) => shownIds.has(tmdbId) && candidateIds.has(tmdbId)
+    );
     // Every name the prompt spells out — the members' own lists, and everything the
     // session has shown — comes from one hydration of their union.
     const titlesForNames = await getTitlesMap(db, [
@@ -184,6 +186,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const monthlyLimit =
       Number.isNaN(parsedLimit) || parsedLimit < 0 ? DEFAULT_MONTHLY_MATCH_LIMIT : parsedLimit;
     if (!(await claimRateLimitSlot(db, monthlyMatchLimit(monthlyLimit), "all"))) {
+      // Nothing was asked of the model, so it costs the caller nothing either.
+      await releaseRateLimitSlot(db, RATE_LIMITS.match, user.userId);
       return withAuthHeaders(
         NextResponse.json(
           { error: "The app has used up its matches for now. That's on us, not you.", kind: "monthly_cap" },
