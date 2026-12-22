@@ -1,5 +1,7 @@
 # Handoff — the first-run-routing session → fresh session
 
+> **Superseded by `dev/handoff-2026-12-22.md` for current state.** The guardrails and seams here still apply.
+
 **Written:** 2026-08-02, at the end of a session that took `dev` from `d19f8d4` to `77a5ae5`.
 **Audience:** an agent starting cold.
 

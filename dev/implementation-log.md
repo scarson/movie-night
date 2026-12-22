@@ -4005,3 +4005,37 @@ and then shipped a prompt fix whose outcome is equally unverified — the failur
 priority queue framed item 1 as a defect to fix, which is the exact framing #15 exists to question.
 Verifying figures against `git` rather than memory caught the commits-behind number: **309**, not the
 293 I had carried forward.
+
+## December hardening (2026-12-22)
+
+One branch, one draft PR to `dev`. State and next steps are in `dev/handoff-2026-12-22.md`; the reasoning is
+in the reports it lists. What was built, by area:
+
+- **Account deletion** removes the person from every stored round: id, name, first name, typed mood text and
+  tags, and all typed feedback on shared evenings. It runs once before the delete and once after, because a
+  round can be stored in between. Migration `0005` indexes the cascade from the solo group.
+- **Who a round is about.** The model answers with positional ids that are bound back to real members, so two
+  people cannot be swapped. People who left the group are not matched for, and a round is not stored if
+  someone in it deleted their account meanwhile (409 `member_deleted`).
+- **Limits.** `claimRateLimitSlot` counts and inserts in one statement. The monthly cap counts rounds asked
+  for. A refusal by the monthly cap gives the daily slot back.
+- **Prompt `p1.4`.** Names what earlier rounds showed, makes dealbreakers absolute, and asks to keep only
+  films that are still candidates.
+- **Sign-in.** `returnTo` is resolved before it is trusted (it was an open redirect). Routes that can outlast
+  the rotation grace pass `rotate: false`. Failures are explained on the landing page and keep the invite.
+  A failed identity check is no longer read as "signed out".
+- **Worker.** `worker.ts` calls OpenNext's generated `fetch`, not the server handler alone, which is what
+  makes `next.config.ts` headers apply.
+- **Catalog.** Search matches long titles and short exact ones. TMDB calls time out: four seconds, or one when
+  there is already a list to show. Titles that keep failing go to the back of the refresh queue.
+- **Dependencies.** 30 of 34 advisories cleared.
+
+**Gotchas**
+
+- D1's `batch()` is a transaction, and its LIKE patterns stop at 50 bytes. The fake now enforces the second.
+- A guarded INSERT reports refusal through `meta.changes`, so fixtures need real users.
+- Route tests with a valid access cookie never rotate, so none could notice lost cookies.
+  `src/app/api/session-rotation.test.ts` covers every authenticated route and fails if one is missing.
+- A tie-break test seeded in the convenient order passes without the fix.
+
+**Not verified:** live model behaviour, a real Google sign-in, a screen reader, production D1.

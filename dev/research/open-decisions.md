@@ -316,6 +316,17 @@ If the connection drops after the model answers, the round is stored but the bro
 asking for one. It is a small change to the results flow, held back because it touches how rounds are
 counted.
 
+### 22. What happens to a named group when its only member deletes their account?
+"Just me tonight" evenings are deleted with the account. A group someone named and used alone is kept,
+with its evenings and what the AI wrote about their taste, name removed. Nobody can read it unless they
+joined earlier and left. The privacy page and the delete dialog now say so. **Recommendation:** delete the
+group too when nobody else ever took part in its evenings, and keep it otherwise.
+
+### 23. How many people can join a group?
+Nothing caps it. Each member adds up to about 1 kB of prompt to every round, and the ritual's step
+indicator runs off a phone screen from eight members. **Recommendation:** refuse the seventh. The app is
+built for couples, and the taste map has four person colours.
+
 ---
 
 ## Phase 2 — the post-watch rating loop
