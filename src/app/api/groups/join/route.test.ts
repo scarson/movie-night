@@ -197,4 +197,22 @@ describe("POST /api/groups/join", () => {
       .all();
     expect(results).toHaveLength(1);
   });
+
+  it("refuses an oversized body with a 413, joining nothing", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+    await seedGroup(db, "g1", "Sunday Nights", "AB23CDEF");
+
+    const { POST } = await import("./route");
+    const response = await POST(
+      await authedRequest("https://example.com/api/groups/join", "u1", {
+        code: "AB23CDEF",
+        padding: "x".repeat(70_000),
+      })
+    );
+
+    expect(response.status).toBe(413);
+    expect((await db.prepare("SELECT user_id FROM group_members").all()).results).toEqual([]);
+  });
 });

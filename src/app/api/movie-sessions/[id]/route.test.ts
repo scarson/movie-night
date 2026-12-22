@@ -252,6 +252,36 @@ describe("GET /api/movie-sessions/[id]", () => {
     });
   });
 
+  it("serves the later of two rounds that two people started at once", async () => {
+    // The round number is read before the model call and written after it, so
+    // two matches that overlap store the same one.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setupSession(db);
+    const store = async (tmdbIds: number[], createdAt: string) => {
+      vi.setSystemTime(new Date(createdAt));
+      await insertRecommendation(db, {
+        sessionId,
+        roundNumber: 1,
+        aiResponse: sampleResponse(tmdbIds),
+        keptTmdbIds: [],
+        removedTmdbIds: [],
+        steeringFeedback: "",
+        candidateSnapshot: tmdbIds,
+      });
+    };
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      await store([155], "2026-06-01T20:00:01.000Z");
+      await store([27205], "2026-06-01T20:00:05.000Z");
+    } finally {
+      vi.useRealTimers();
+    }
+
+    const body = await (await get(sessionId, "u1")).json<Record<string, any>>();
+    expect(body.response.recommendations[0].tmdbId).toBe(27205);
+  });
+
   it("still serves the stored round to someone who has left the group", async () => {
     // Read access to history is deliberately preserved when write/spend access
     // is revoked — POST .../match gates on group_members, this GET does not.

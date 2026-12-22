@@ -11,6 +11,42 @@ single native module that provably does not ship.
 
 ---
 
+## 2026-12-22 refresh — current state
+
+Four and a half months after the review below, `npm audit` reported **34 advisories (4 critical, 12 high)**.
+After this pass it reports **4 moderate**, all one build-time chain. The sections below this one are the
+2026-08-02 review and its reasoning; where they disagree with this section, this section is current.
+
+**The coupled move.** These four only work as a set, which is why they moved together:
+
+| Package | From | To | Why |
+|---|---|---|---|
+| `next`, `eslint-config-next` | 16.2.12 | 16.5.3 | Advisories cover everything up to 16.4.4. Most need features this app does not use (image optimization, `use cache`, Server Actions, `next/og`); the SSG/ISR cache-poisoning pair is not obviously unreachable, since most pages here are prerendered. |
+| `@opennextjs/cloudflare` | 1.20.2 | 1.21.2 | 1.21 is the line that accepts Next 16.5 (`>=16.5.2`). |
+| `wrangler` | 4.105.0 | 4.176.2 | OpenNext 1.21 requires `^4.160.1`. Still pinned exactly. |
+| `@cloudflare/workers-types` | 4.x | 5.x | wrangler's peer range. Types only; `tsc` needed no source change. |
+
+This is the "adopt workers-types v5 deliberately" step the 2026-08-02 review deferred, and it clears the
+`sharp`/`miniflare` chain that review had to leave open.
+
+**What remains: `terser` (moderate, 4 entries, one package).**
+[GHSA-6jpm-p5cq-9q44](https://github.com/advisories/GHSA-6jpm-p5cq-9q44), via
+`@opennextjs/aws → @node-minify/terser`. It leaks source text through input source maps at build time.
+No fixed path exists upstream; npm's only offer is downgrading OpenNext to 0.2.1. Do not take it.
+
+**Verified:** `tsc`, `eslint`, the full test suite, the OpenNext build, and the built Worker actually
+serving under `wrangler dev` (`npm run smoke -- http://127.0.0.1:8791`, 3/3, then a signed-in session and
+a match round through a local provider). Not verified: a real deploy.
+
+**`npm ci` needs npm 11.** The lockfile is written by npm 11 (CI runs Node 24). npm 10, which ships with
+Node 22, rejects it with "Missing: esbuild@… from lock file"; the lockfile is fine. Use `npx npm@11 ci`.
+
+**Majors still deliberately not taken:** `@anthropic-ai/sdk` 1.x (the matching engine; needs a live key to
+validate), `typescript` 7, `eslint` 10, `vitest` 5, `nanoid` 6, `jsdom`, `@vitejs/plugin-react`,
+`@types/node`. None carries an advisory.
+
+---
+
 ## The Next.js advisories — fixed
 
 `next@16.2.10` was installed. All nine advisories `npm audit` reports against it share the affected

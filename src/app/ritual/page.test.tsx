@@ -29,6 +29,8 @@ const SAVED_PROFILE = {
 const ARRIVAL = { tmdbId: 1, title: "Arrival", year: 2016, posterPath: "/a.jpg" };
 
 interface StubOptions {
+  /** Holds each PUT open until it resolves, so a test can act mid-save. */
+  putGate?: Promise<void>;
   profile?: { status: number; body: unknown };
   put?: { status: number; body: unknown };
   group?: { status: number; body: unknown };
@@ -53,6 +55,7 @@ function stubApi(options: StubOptions = {}) {
         return new Response(JSON.stringify(p.body), { status: p.status });
       }
       if (url === "/api/user/profile" && method === "PUT") {
+        await options.putGate;
         const p = options.put ?? { status: 200, body: { profile: SAVED_PROFILE } };
         return new Response(JSON.stringify(p.body), { status: p.status });
       }
@@ -167,6 +170,24 @@ describe("ritual stepper", () => {
     });
   });
 
+  it("saves an edit made while the first save was still running before moving on", async () => {
+    // The match reads the stored profile, so advancing with a late edit only in
+    // memory would show vibes on the mood step that the match never sees.
+    let finishSave = () => {};
+    const calls = stubApi({ putGate: new Promise<void>((resolve) => (finishSave = resolve)) });
+    await renderRitual();
+    await screen.findByRole("checkbox", { name: /Arrival/ });
+
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "MUBI" }));
+    await act(async () => finishSave());
+
+    expect(
+      calls.map((c) => (c.body as { streamingServices: string[] }).streamingServices)
+    ).toEqual([["Netflix"], ["Netflix", "MUBI"]]);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("feeling tonight");
+  });
+
   it("moves focus to the new step's heading so the change is announced", async () => {
     search = "group=g1";
     const calls = stubApi();
@@ -205,6 +226,9 @@ describe("ritual stepper", () => {
     const notice = await screen.findByText(/^Saved\./);
     expect(notice.getAttribute("aria-live")).toBe("polite");
     expect(notice.textContent).toContain("Arrival");
+    // Below the next step's content it was a screen and a half down the page.
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(notice.compareDocumentPosition(heading)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(notice.textContent).toContain("try again in a little while");
     expect(screen.queryByRole("alert")).toBeNull();
   });
@@ -477,5 +501,64 @@ describe("the mood back-edge", () => {
     // Membership is what failed, and no amount of retrying restores it.
     expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
     expect(screen.getByRole("button", { name: /back to the mood/i })).toBeTruthy();
+  });
+
+  it("says so, and points home, for a group the visitor is not in", async () => {
+    search = "group=g1";
+    stubApi({ group: { status: 404, body: { error: "Group not found" } } });
+    render(
+      <AuthProvider>
+        <Ritual />
+      </AuthProvider>
+    );
+
+    expect(await screen.findByRole("heading", { level: 1, name: /can't find that group/i })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /back to tonight/i }).getAttribute("href")).toBe("/tonight");
+    // Neither a match nor a reload can work, so neither is offered.
+    expect(screen.queryByRole("button", { name: /continue/i })).toBeNull();
+    expect(screen.queryByText(/reload|still for the whole group/i)).toBeNull();
+  });
+
+  it("offers the hub, not a retry, when session creation says the group is gone", async () => {
+    search = "group=g1";
+    const calls = stubApi({
+      session: { status: 403, body: { error: "You're not a member of this group", kind: "left_group" } },
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderRitual();
+    await advanceToMood(calls, 2);
+
+    fireEvent.click(screen.getByRole("button", { name: /find our match/i }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await settleNarrative();
+
+    expect((await screen.findByRole("alert")).textContent).toContain("not a member");
+    expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
+    expect(screen.getByRole("link", { name: /back to tonight/i }).getAttribute("href")).toBe("/tonight");
+  });
+});
+
+describe("a ritual that must not go on", () => {
+  it("stays on the profile step, with the reason, when the profile save fails", async () => {
+    stubApi({ put: { status: 500, body: { error: "Failed to save profile" } } });
+    await renderRitual();
+
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Failed to save profile");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("What do you love?");
+  });
+
+  it("does not start as a solo night when the group could not be loaded", async () => {
+    search = "group=g1";
+    stubApi({ group: { status: 500, body: { error: "Failed to load group" } } });
+    render(
+      <AuthProvider>
+        <Ritual />
+      </AuthProvider>
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("couldn't load that group");
+    expect(screen.queryByRole("button", { name: /continue/i })).toBeNull();
   });
 });

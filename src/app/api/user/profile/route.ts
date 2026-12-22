@@ -4,8 +4,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
+import { readJsonObject } from "@/lib/json-body";
+import { logEvent } from "@/lib/log";
 import { chunk, D1_IN_CHUNK_SIZE, parseJsonColumn } from "@/lib/db";
-import { RATE_LIMITS, withinRateLimit, recordRateLimitHit } from "@/lib/rate-limit";
+import { RATE_LIMITS, claimRateLimitSlot } from "@/lib/rate-limit";
 import { fetchMovieDetail, detailToTitle, detailToEnrichment, TmdbError } from "@/lib/tmdb";
 import type { ProfileRow } from "@/types/db";
 import type { SkippedTitle } from "@/types/profile";
@@ -96,20 +98,18 @@ export async function GET(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   const { env } = await getCloudflareContext();
   const db = env.DB;
-  const { user, headers } = await authenticateRequest(request, db, env.JWT_SECRET);
+  // Enriching unknown titles can outlast the rotation grace window.
+  const { user, headers } = await authenticateRequest(request, db, env.JWT_SECRET, { rotate: false });
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
   }
 
-  let body: Record<string, unknown>;
-  try {
-    const parsed = await request.json();
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("body must be a JSON object");
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return withAuthHeaders(NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }), headers);
+  const { body, refusal } = await readJsonObject(request);
+  if (refusal !== null) {
+    return withAuthHeaders(
+      NextResponse.json({ error: refusal.error }, { status: refusal.status }),
+      headers
+    );
   }
 
   const validationError = validateProfileBody(body);
@@ -123,7 +123,7 @@ export async function PUT(request: NextRequest) {
     // how many saves. Checked after validation so a request we reject for free
     // never spends a slot, and before the enrichment loop so a refused save
     // costs one indexed count instead of 50 sequential fetches.
-    if (!(await withinRateLimit(db, RATE_LIMITS.profileSave, user.userId))) {
+    if (!(await claimRateLimitSlot(db, RATE_LIMITS.profileSave, user.userId))) {
       return withAuthHeaders(
         NextResponse.json(
           { error: "You're saving faster than we can keep up — give it a minute" },
@@ -132,7 +132,6 @@ export async function PUT(request: NextRequest) {
         headers
       );
     }
-    await recordRateLimitHit(db, RATE_LIMITS.profileSave, user.userId);
 
     // Enrich any referenced tmdb id we don't have yet, so candidates and
     // posters always resolve from D1.
@@ -166,6 +165,8 @@ export async function PUT(request: NextRequest) {
     }
 
     const skippedTitles: SkippedTitle[] = [];
+    const tmdbStatuses = new Set<number>();
+    let otherFailure: string | undefined;
     for (const id of unknownIds) {
       try {
         const detail = await fetchMovieDetail(id, env.TMDB_API_TOKEN);
@@ -204,7 +205,21 @@ export async function PUT(request: NextRequest) {
       } catch (err) {
         const gone = err instanceof TmdbError && err.status === 404;
         skippedTitles.push({ tmdbId: id, reason: gone ? "not-found" : "unavailable" });
+        if (gone) continue;
+        if (err instanceof TmdbError) tmdbStatuses.add(err.status);
+        else otherFailure ??= err instanceof Error ? err.message : String(err);
       }
+    }
+
+    // The save still answers 200, so this is an outage's or a revoked token's
+    // only trace. One line per save, however many titles it lost.
+    const unavailable = skippedTitles.filter((skipped) => skipped.reason === "unavailable");
+    if (unavailable.length > 0) {
+      logEvent(
+        "profile_titles_unavailable",
+        { skipped: unavailable.length, statuses: [...tmdbStatuses], message: otherFailure },
+        console.error
+      );
     }
 
     // A title we couldn't enrich is dropped rather than refusing the save: the

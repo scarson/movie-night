@@ -2,6 +2,8 @@
 // ABOUTME: member-flag authorization, round counting, removed-id accumulation, rough-day privacy.
 
 import { describe, it, expect } from "vitest";
+import { PROMPT_VERSION } from "@/lib/matching";
+import type { MatchingResponse } from "@/types/matching";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
@@ -79,13 +81,18 @@ function seedRecommendation(
     .run();
 }
 
-function seedTitle(db: D1Database, tmdbId: number, title: string, opts: { lastRefreshedAt?: string | null } = {}) {
+function seedTitle(db: D1Database, tmdbId: number, title: string, opts: { lastRefreshedAt?: string | null; contentType?: "movie" | "tv" } = {}) {
   return db
     .prepare(
       `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, poster_path, popularity, streaming, last_refreshed_at, created_at)
-       VALUES (?, 'movie', ?, 2020, '["Drama"]', 'Synopsis.', '/p.jpg', 50, '{"flatrate":["Netflix"]}', ?, '2026-01-01T00:00:00.000Z')`
+       VALUES (?, ?, ?, 2020, '["Drama"]', 'Synopsis.', '/p.jpg', 50, '{"flatrate":["Netflix"]}', ?, '2026-01-01T00:00:00.000Z')`
     )
-    .bind(tmdbId, title, opts.lastRefreshedAt === undefined ? "2026-07-01T00:00:00.000Z" : opts.lastRefreshedAt)
+    .bind(
+      tmdbId,
+      opts.contentType ?? "movie",
+      title,
+      opts.lastRefreshedAt === undefined ? "2026-07-01T00:00:00.000Z" : opts.lastRefreshedAt
+    )
     .run();
 }
 
@@ -107,6 +114,16 @@ async function newSession(
 }
 
 describe("createSoloGroup", () => {
+  it("creates nothing for an account that no longer exists", async () => {
+    // An access token outlives the account it names by up to 15 minutes, and a
+    // solo group with no member can never be found or removed again.
+    const db = createFakeD1(loadMigration());
+
+    await expect(createSoloGroup(db, "gone")).rejects.toThrow("solo group insert did not land");
+
+    expect((await db.prepare("SELECT id FROM groups").all()).results).toEqual([]);
+  });
+
   it("creates a __solo__ group with the user as its only member", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");
@@ -348,18 +365,20 @@ describe("createMovieSession", () => {
     await expect(newSession(db, { groupId: "nope" })).rejects.toBeInstanceOf(NotGroupMemberError);
   });
 
-  it("rejects memberFlags whose keys are not members of the group", async () => {
+  it("ignores memberFlags for someone who is not in the group, as after they leave mid-ritual", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");
     await seedUser(db, "u2", "Alex");
     await seedUser(db, "outsider", "Mallory");
     await seedGroupWithMembers(db, "grp1", ["u1", "u2"]);
 
-    await expect(
-      newSession(db, { memberFlags: { outsider: { roughDay: true } } })
-    ).rejects.toBeInstanceOf(NotGroupMemberError);
-    const { results } = await db.prepare("SELECT * FROM movie_sessions").all();
-    expect(results).toHaveLength(0);
+    await newSession(db, { memberFlags: { outsider: { roughDay: true } } });
+
+    const { results } = await db.prepare("SELECT user_id, rough_day FROM session_members ORDER BY user_id").all();
+    expect(results).toEqual([
+      { user_id: "u1", rough_day: 0 },
+      { user_id: "u2", rough_day: 0 },
+    ]);
   });
 
   it("creates a solo session via the on-demand personal group when groupId is null", async () => {
@@ -431,19 +450,6 @@ describe("round counting and accumulation", () => {
     await seedRecommendation(db, sessionId, 3, { removedIds: [30, 31] });
 
     expect((await getMatchRoundContext(db, sessionId)).accumulatedRemovedIds).toEqual([30, 31, 20, 21, 10, 11]);
-  });
-
-  it("counts only matches created since the start of the current month", async () => {
-    const db = createFakeD1(loadMigration());
-    await seedUser(db, "u1", "Sam");
-    await seedGroupWithMembers(db, "grp1", ["u1"]);
-    const sessionId = await newSession(db);
-
-    await seedRecommendation(db, sessionId, 1, { createdAt: "2020-01-15T00:00:00.000Z" });
-    expect((await getMatchRoundContext(db, sessionId)).matchesThisMonth).toBe(0);
-
-    await seedRecommendation(db, sessionId, 2, { createdAt: new Date().toISOString() });
-    expect((await getMatchRoundContext(db, sessionId)).matchesThisMonth).toBe(1);
   });
 });
 
@@ -610,6 +616,18 @@ describe("titles helpers", () => {
     expect(map[999]).toBeUndefined();
   });
 
+  it("getTitlesMap ignores TV rows, including one sharing a film's id", async () => {
+    // titles is keyed by (tmdb_id, content_type), so one id can name a film and a show.
+    const db = createFakeD1(loadMigration());
+    await seedTitle(db, 27205, "Inception");
+    await seedTitle(db, 27205, "Show With The Film's Id", { contentType: "tv" });
+    await seedTitle(db, 1399, "Show", { contentType: "tv" });
+
+    const map = await getTitlesMap(db, [27205, 1399]);
+
+    expect(Object.entries(map).map(([id, summary]) => [id, summary.title])).toEqual([["27205", "Inception"]]);
+  });
+
   it("getTitlesMap returns an empty object for no ids", async () => {
     const db = createFakeD1(loadMigration());
     expect(await getTitlesMap(db, [])).toEqual({});
@@ -646,28 +664,33 @@ describe("insertRecommendation", () => {
     await seedGroupWithMembers(db, "grp1", ["u1"]);
     const sessionId = await newSession(db);
 
-    await insertRecommendation(db, {
+    const aiResponse = {
+      tasteMap: { members: [{ userId: "u1" }] },
+    } as MatchingResponse;
+
+    const stored = await insertRecommendation(db, {
       sessionId,
       roundNumber: 2,
-      aiResponse: { ok: true } as never,
+      aiResponse,
       keptTmdbIds: [1],
       removedTmdbIds: [2, 3],
       steeringFeedback: "less gloomy",
       candidateSnapshot: [1, 2, 3],
     });
 
+    expect(stored).toBe(true);
     const row = await db
       .prepare("SELECT * FROM recommendations WHERE session_id = ?")
       .bind(sessionId)
       .first<Record<string, unknown>>();
     expect(row).toMatchObject({
       round_number: 2,
-      ai_response: '{"ok":true}',
+      ai_response: JSON.stringify(aiResponse),
       kept_tmdb_ids: "[1]",
       removed_tmdb_ids: "[2,3]",
       steering_feedback: "less gloomy",
       model: "claude-sonnet-5",
-      prompt_version: "p1.3",
+      prompt_version: PROMPT_VERSION,
       candidate_snapshot: "[1,2,3]",
     });
     expect(typeof row?.created_at).toBe("string");
@@ -758,23 +781,11 @@ describe("recommendation indexes", () => {
 
     const latest = await db
       .prepare(
-        "SELECT round_number, ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC LIMIT 1"
+        "SELECT round_number, ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC, created_at DESC LIMIT 1"
       )
       .bind(sessionId)
       .first<{ round_number: number }>();
     expect(latest?.round_number).toBe(3);
-  });
-
-  it("still counts only this month's matches", async () => {
-    const db = createFakeD1(schemaWithIndexes());
-    await seedUser(db, "u1", "Sam");
-    await seedGroupWithMembers(db, "grp1", ["u1"]);
-    const sessionId = await newSession(db);
-
-    await seedRecommendation(db, sessionId, 1, { createdAt: "2020-01-15T00:00:00.000Z" });
-    await seedRecommendation(db, sessionId, 2, { createdAt: new Date().toISOString() });
-
-    expect((await getMatchRoundContext(db, sessionId)).matchesThisMonth).toBe(1);
   });
 });
 
@@ -798,8 +809,8 @@ function roundWithRecommendations(tmdbIds: number[]): string {
   });
 }
 
-describe("recommended id provenance", () => {
-  it("unions the tmdb ids recommended across every prior round of the session", async () => {
+describe("rounds already shown", () => {
+  it("returns each prior round's ids in rank order, newest round first", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");
     await seedGroupWithMembers(db, "grp1", ["u1"]);
@@ -807,21 +818,41 @@ describe("recommended id provenance", () => {
     const otherSession = await newSession(db);
 
     await seedRawRound(db, sessionId, 1, roundWithRecommendations([1, 2]));
-    await seedRawRound(db, sessionId, 2, roundWithRecommendations([2, 3]));
+    await seedRawRound(db, sessionId, 2, roundWithRecommendations([3, 2]));
     await seedRawRound(db, otherSession, 1, roundWithRecommendations([99]));
 
-    const ids = (await getMatchRoundContext(db, sessionId)).recommendedTmdbIds;
-
-    expect([...ids].sort((a, b) => a - b)).toEqual([1, 2, 3]);
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[3, 2], [1, 2]]);
   });
 
-  it("returns an empty set for a session with no rounds", async () => {
+  it("puts the later of two rounds sharing a number first", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedUser(db, "u1", "Sam");
+    await seedGroupWithMembers(db, "grp1", ["u1"]);
+    const sessionId = await newSession(db);
+    const seedAt = async (ids: number[], createdAt: string) => {
+      await seedRawRound(db, sessionId, 1, roundWithRecommendations(ids));
+      await db
+        .prepare(
+          "UPDATE recommendations SET created_at = ?, removed_tmdb_ids = ? WHERE ai_response = ?"
+        )
+        .bind(createdAt, JSON.stringify(ids), roundWithRecommendations(ids))
+        .run();
+    };
+    await seedAt([1], "2026-06-01T20:00:01.000Z");
+    await seedAt([5], "2026-06-01T20:00:05.000Z");
+
+    const context = await getMatchRoundContext(db, sessionId);
+    expect(context.shownRounds).toEqual([[5], [1]]);
+    expect(context.accumulatedRemovedIds).toEqual([5, 1]);
+  });
+
+  it("returns nothing for a session with no rounds", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");
     await seedGroupWithMembers(db, "grp1", ["u1"]);
     const sessionId = await newSession(db);
 
-    expect((await getMatchRoundContext(db, sessionId)).recommendedTmdbIds).toEqual(new Set());
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([]);
   });
 
   it("skips a corrupt ai_response row and still returns the other rounds' ids", async () => {
@@ -833,9 +864,7 @@ describe("recommended id provenance", () => {
     await seedRawRound(db, sessionId, 1, "not json");
     await seedRawRound(db, sessionId, 2, roundWithRecommendations([7, 8]));
 
-    const ids = (await getMatchRoundContext(db, sessionId)).recommendedTmdbIds;
-
-    expect([...ids].sort((a, b) => a - b)).toEqual([7, 8]);
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[7, 8], []]);
   });
 
   it("ignores non-integer tmdb ids inside a stored round", async () => {
@@ -853,7 +882,7 @@ describe("recommended id provenance", () => {
       })
     );
 
-    expect((await getMatchRoundContext(db, sessionId)).recommendedTmdbIds).toEqual(new Set([42]));
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[42]]);
   });
 
   it("skips a round whose recommendations field is not an array", async () => {
@@ -865,8 +894,6 @@ describe("recommended id provenance", () => {
     await seedRawRound(db, sessionId, 1, JSON.stringify({ recommendations: 5 }));
     await seedRawRound(db, sessionId, 2, roundWithRecommendations([7, 8]));
 
-    const ids = (await getMatchRoundContext(db, sessionId)).recommendedTmdbIds;
-
-    expect([...ids].sort((a, b) => a - b)).toEqual([7, 8]);
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[7, 8], []]);
   });
 });

@@ -3,6 +3,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import { createFakeD1, loadMigration } from "../src/test/fake-d1";
 import {
   bindingCheck,
   catalogCheck,
@@ -78,6 +79,26 @@ describe("columnsFromCreateTable", () => {
 
   it("is not confused by a comma inside a column's own parentheses", () => {
     expect(columnsFromCreateTable("CREATE TABLE t (a NUMERIC(10, 2), b TEXT)")).toEqual(["a", "b"]);
+  });
+
+  it("reads the columns that follow an inline comment, which SQLite stores with the DDL", () => {
+    const stored =
+      "CREATE TABLE t (\n  a TEXT, -- why a, b and (c) exist\n  b TEXT, /* it's, fine */ c TEXT DEFAULT '--'\n, d TEXT)";
+
+    expect(columnsFromCreateTable(stored)).toEqual(["a", "b", "c", "d"]);
+  });
+
+  it("reads every column of the project's own tables as a migrated database stores them", async () => {
+    const db = createFakeD1(loadMigration());
+    const { results: tables } = await db
+      .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all<{ name: string; sql: string }>();
+
+    expect(tables.length).toBeGreaterThan(0);
+    for (const { name, sql } of tables) {
+      const { results: columns } = await db.prepare(`PRAGMA table_info(${name})`).all<{ name: string }>();
+      expect(columnsFromCreateTable(sql)).toEqual(columns.map((column) => column.name));
+    }
   });
 
   it("returns nothing for DDL that is not a CREATE TABLE", () => {
@@ -249,15 +270,16 @@ describe("migrationCheck", () => {
   });
 
   it("summarises per migration file rather than listing every object of a wholly unapplied schema", () => {
-    const unmet = unmetExpectations(migrationExpectations(realMigrations()), { objects: [] });
+    const migrations = realMigrations();
+    const unmet = unmetExpectations(migrationExpectations(migrations), { objects: [] });
 
-    const result = migrationCheck(unmet, 4, "remote");
+    const result = migrationCheck(unmet, migrations.length, "remote");
 
     expect(result.ok).toBe(false);
     expect(result.detail).toContain("0001_initial_schema.sql");
     expect(result.detail).toContain("0004_recommendation_indexes.sql");
     // One line per file, not one per object — 0001 alone declares 17 of them.
-    expect(result.detail.split("\n")).toHaveLength(4);
+    expect(result.detail.split("\n")).toHaveLength(migrations.length);
   });
 
   it("names the local database in the remedy when checking local", () => {

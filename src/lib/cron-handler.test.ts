@@ -56,10 +56,10 @@ function fetchedIds(stub: { mock: { calls: unknown[][] } }): number[] {
 
 /**
  * Seeds a catalog whose rows all carry the same long-past refresh history —
- * the shape a seeded catalog has once the migration's backfill has run. Every
- * writer of a titles row sets last_refreshed_at, so a NULL there is not a state
- * production can reach (testing-pitfalls §7). Popularity equals the id, so the
- * most popular title is the highest-numbered one.
+ * the shape a seeded catalog has once the migration's backfill has run. NULL
+ * stamps would misrepresent it: only a title whose enrichment failed at seed
+ * time has those (testing-pitfalls §7). Popularity equals the id, so the most
+ * popular title is the highest-numbered one.
  */
 function seedTitles(db: D1Database, count: number): Promise<unknown> {
   const rows: string[] = [];
@@ -188,11 +188,11 @@ describe("runWeeklyRefresh", () => {
     expect(fetchedIds(fetchStub)).toEqual([2]);
   });
 
-  it("orders refresh candidates by popularity DESC among titles of equal refresh recency", async () => {
+  it("orders refresh candidates by popularity DESC among titles last tried at the same time", async () => {
     const db = createFakeD1(loadMigration());
-    // Every title here was last refreshed at the same moment, so popularity is
-    // the only discriminator — it is the within-run tiebreaker under the
-    // composite ORDER BY last_refreshed_at ASC, popularity DESC.
+    // No title here has been tried, so popularity is the only discriminator —
+    // it is the within-run tiebreaker under the composite
+    // ORDER BY last_refresh_attempt_at ASC, popularity DESC.
     await seedTitle(db, { tmdbId: 1, title: "Low", popularity: 10, lastRefreshedAt: OLD_TIMESTAMP });
     await seedTitle(db, { tmdbId: 2, title: "High", popularity: 99, lastRefreshedAt: OLD_TIMESTAMP });
     await seedTitle(db, { tmdbId: 3, title: "Mid", popularity: 50, lastRefreshedAt: OLD_TIMESTAMP });
@@ -221,7 +221,7 @@ describe("runWeeklyRefresh", () => {
     expect(fetchStub).toHaveBeenCalledTimes(200);
     // Which 200 survive the cap matters, not just how many: seedTitles gives
     // every title an identical long-past refresh history and popularity == its
-    // id, so last_refreshed_at ties and popularity DESC decides — the window is
+    // id, so the attempt stamp ties and popularity DESC decides — the window is
     // the 200 most popular and the five least popular are the ones dropped.
     expect(fetchedIds(fetchStub)).toEqual(
       Array.from({ length: 200 }, (_, i) => 205 - i)
@@ -450,6 +450,30 @@ describe("runWeeklyRefresh", () => {
     expect(attempts).toEqual([alwaysFailingId]);
   });
 
+  it("sends titles that always fail to the back of the queue, week after week", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedTitles(db, 400);
+    // The most popular ten, so popularity can never be what keeps them out.
+    const isDead = (id: number) => id > 390;
+    const fetchStub = vi.fn((url: string | URL) => {
+      const id = Number(new URL(String(url)).pathname.split("/").pop());
+      if (isDead(id)) return Promise.resolve(new Response("Not found", { status: 404 }));
+      return Promise.resolve(jsonResponse(detailFixture(id)));
+    });
+
+    const deadFetchesPerRun: number[] = [];
+    for (let week = 0; week < 5; week++) {
+      fetchStub.mockClear();
+      await runWeeklyRefresh(fakeEnv(db), fetchStub as unknown as typeof fetch, vi.fn());
+      deadFetchesPerRun.push(fetchedIds(fetchStub).filter(isDead).length);
+      await rewindOneWeek(db);
+    }
+
+    // Two runs sweep 400 titles, so a dead one comes round every other week,
+    // exactly as often as a healthy one.
+    expect(deadFetchesPerRun).toEqual([10, 0, 10, 0, 10]);
+  });
+
   it("stamps only the attempt column when the fetch fails, never the freshness the UI renders", async () => {
     const db = createFakeD1(loadMigration());
     await seedTitle(db, {
@@ -492,13 +516,25 @@ describe("runWeeklyRefresh", () => {
     expect(row!.last_refresh_attempt_at).toBe(row!.last_refreshed_at);
   });
 
-  it("selects the least recently refreshed titles first, regardless of popularity", async () => {
+  it("takes never-tried titles first, then the least recently tried, whatever their popularity or last success", async () => {
     const db = createFakeD1(loadMigration());
-    // Popularity is inverted against refresh recency, so an order matching the
-    // recency sequence can only come from the last_refreshed_at leg.
-    await seedTitle(db, { tmdbId: 1, title: "Oldest", popularity: 1, lastRefreshedAt: "2019-01-01T00:00:00.000Z" });
-    await seedTitle(db, { tmdbId: 2, title: "Old", popularity: 50, lastRefreshedAt: OLD_TIMESTAMP });
-    await seedTitle(db, { tmdbId: 3, title: "Recent", popularity: 99, lastRefreshedAt: RECENT_TIMESTAMP });
+    // Popularity and last_refreshed_at both run against the attempt order, so
+    // the expected sequence can only come from last_refresh_attempt_at.
+    await seedTitle(db, { tmdbId: 1, title: "Never Tried", popularity: 1, lastRefreshedAt: daysAgo(1) });
+    await seedTitle(db, {
+      tmdbId: 2,
+      title: "Tried Long Ago",
+      popularity: 50,
+      lastRefreshedAt: daysAgo(30),
+      lastRefreshAttemptAt: daysAgo(30),
+    });
+    await seedTitle(db, {
+      tmdbId: 3,
+      title: "Tried Last Week, Never Succeeded",
+      popularity: 99,
+      lastRefreshedAt: OLD_TIMESTAMP,
+      lastRefreshAttemptAt: daysAgo(8),
+    });
 
     const fetchStub = vi.fn((url: string | URL) => {
       const id = Number(new URL(String(url)).pathname.split("/").pop());

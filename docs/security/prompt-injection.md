@@ -5,7 +5,7 @@
 > artifact that lets that gate be closed in an afternoon once an Anthropic key exists.
 >
 > **Scope:** `src/lib/matching.ts` — the only place in the app that assembles a model prompt.
-> Corpus: `src/lib/matching.injection.test.ts`. Prompt version at time of writing: `p1.2`.
+> Corpus: `src/lib/matching.injection.test.ts`. Prompt version: `PROMPT_VERSION` in the same file.
 
 ---
 
@@ -50,6 +50,7 @@ victim is someone other than the author).
 | 8 | **Comfort / watchlist title names** | Partner (chooses the tmdbIds) | The other member | Names come from `titles.title`, populated from TMDB for any tmdbId a user references. 50 ids per list. Attacker picks *which* TMDB rows, not their contents. | User message, `- Comfort movies:` / `- Watchlist:` lines. |
 | 9 | **Candidate title / genres / synopsis** | Third party (TMDB) | Everyone | Synopsis is the one field unbounded by construction; clamped to the first sentence, 160 chars. Genres and titles from TMDB rows. | User message, the `CANDIDATES` block — the largest region of the prompt. Editing a TMDB row is a real but high-effort attack. |
 | 10 | **`moodVibes`** | Self | Whoever reads the results | Tag list validator. | User message, `Tonight's mood:` line. |
+| 11 | **`previousRoundTitles` / `earlierRoundTitles`** | Third party (TMDB) | Everyone | Read from the session's own stored rounds, never from the request. Same clamp as the other title lists. | **The SYSTEM prompt**, in the `REFINEMENT ROUND` block. |
 
 Two structural facts worth stating explicitly, because they are what make the ranking non-obvious:
 
@@ -79,11 +80,11 @@ Two structural facts worth stating explicitly, because they are what make the ra
 
 ## 2. The offline corpus
 
-`src/lib/matching.injection.test.ts` — **603 cases**: 37 payloads x 15 surfaces (555), plus 5
-weighting-note cases, 30 clamp-boundary cases, 5 list-length caps, 3 containment cases, and 5
+`src/lib/matching.injection.test.ts` — **698 cases**: 38 payloads x 17 surfaces (646), plus 5
+weighting-note cases, 34 clamp-boundary cases, 5 list-length caps, 3 containment cases, and 5
 response-parsing cases.
 
-**193 of 603 failed on first run.** See §3 for what that found.
+**193 of the original 603 failed on first run.** See §3 for what that found.
 
 ### 2.1 What it asserts
 
@@ -93,7 +94,8 @@ without throwing":
 
 - Line counts of `system` and `user` are unchanged by the payload — no forged line.
 - Exactly one `Member: ` line per member, one `- Vibes:` / `- Dealbreakers:` line per member, one
-  mood line, one weighting line, one `CANDIDATES` header, one `CRITICAL RULES:` header.
+  mood line, one weighting line, one `CANDIDATES` header, one `CRITICAL RULES:` header, and the refinement lines
+  the input calls for and no others.
 - Every candidate line splits into exactly four `|`-delimited fields.
 - The assembled prompt contains no control (`\p{Cc}`) or format (`\p{Cf}`) character beyond the
   template's own newlines.
@@ -138,7 +140,7 @@ The same note is written into the test file's header so nobody reads a green run
 All four fixes are in `src/lib/matching.ts`.
 
 **F1 — Format characters and C1 controls survived sanitization** (150 failing cases: 10 payloads across all 15 surfaces). The
-sanitizer stripped `[ -]` and collapsed `\s+`. That misses:
+sanitizer stripped `[\x00-\x1f\x7f]` and collapsed `\s+`. That misses:
 
 - **U+0085 NEL**, a C1 control that reads as a line break to plenty of consumers and matches
   neither the C0-and-DEL range nor JavaScript's `\s`.
@@ -272,6 +274,6 @@ surface; assert on the returned `MatchingResponse`.
 
 - **A `PROMPT_VERSION` bump reopens the live gate.** Re-run §4.2 and re-record the closing note.
 - **A new user-controlled string in the prompt means a new row in §1.2 and a new surface in the
-  corpus's `SURFACES` table.** The matrix picks up all 37 payloads automatically; adding a surface
+  corpus's `SURFACES` table.** The matrix picks up all 38 payloads automatically; adding a surface
   is a five-line change and there is no excuse for skipping it.
 - **A new payload class goes in `PAYLOADS`** and is exercised against every surface for free.

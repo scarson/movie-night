@@ -1,7 +1,7 @@
 // ABOUTME: Vitest configuration — node environment, @ alias to src, global test APIs.
 // ABOUTME: Runs src/**/*.test.{ts,tsx} and scripts/**/*.test.ts in forked processes with vitest-setup.ts.
 import { defineConfig } from "vitest/config";
-import path from "path";
+import { fileURLToPath } from "url";
 
 export default defineConfig({
   test: {
@@ -13,7 +13,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      "@": path.resolve(__dirname, "src"),
+      "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
 });

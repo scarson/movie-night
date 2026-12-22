@@ -149,6 +149,32 @@ const matchCalls = (calls: ApiCall[]) =>
 const matchBody = (call: ApiCall) =>
   call.body as { keptTmdbIds: number[]; removedTmdbIds: number[]; steeringFeedback: string };
 
+/** The session GET for a round of `count` picks, titled "Film <id>", in ascending id order. */
+function longRound(count: number) {
+  const ids = Array.from({ length: count }, (_, i) => 1000 + i);
+  const titles = Object.fromEntries(
+    ids.map((id) => [
+      id,
+      {
+        title: `Film ${id}`,
+        year: 2000,
+        posterPath: null,
+        genres: [],
+        streaming: {},
+        lastRefreshedAt: null,
+      },
+    ])
+  );
+  const recommendations = ids.map((tmdbId) => ({ tmdbId, matchScore: 70, explanation: "x" }));
+  return {
+    ids,
+    get: {
+      status: 200,
+      body: { session: SESSION, round: 1, response: { ...RESPONSE, recommendations }, titles },
+    },
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
 });
@@ -290,42 +316,15 @@ describe("results page", () => {
   // is deterministic, so a failure here is a real regression, never a slow runner.
   it("never sends more removed ids than the route will accept", { timeout: 10000 }, async () => {
     vi.useFakeTimers();
-    const many = Array.from({ length: 60 }, (_, i) => ({
-      tmdbId: 1000 + i,
-      matchScore: 70,
-      explanation: "x",
-    }));
-    const manyTitles = Object.fromEntries(
-      many.map((rec) => [
-        rec.tmdbId,
-        {
-          title: `Film ${rec.tmdbId}`,
-          year: 2000,
-          posterPath: null,
-          genres: [],
-          streaming: {},
-          lastRefreshedAt: null,
-        },
-      ])
-    );
-    const calls = stubApi({
-      get: {
-        status: 200,
-        body: {
-          session: SESSION,
-          round: 1,
-          response: { ...RESPONSE, recommendations: many },
-          titles: manyTitles,
-        },
-      },
-    });
+    const { ids, get } = longRound(60);
+    const calls = stubApi({ get });
     await renderResults();
 
     fireEvent.click(screen.getByRole("tab", { name: /picks/i }));
     const removeButtons = within(screen.getByRole("tabpanel")).getAllByRole("button", {
       name: /^Remove Film /,
     });
-    expect(removeButtons).toHaveLength(many.length);
+    expect(removeButtons).toHaveLength(ids.length);
     for (const button of removeButtons) {
       fireEvent.click(button);
     }
@@ -338,6 +337,28 @@ describe("results page", () => {
     // The 50 most recent survive — the oldest exclusions are the ones to drop.
     expect(body.removedTmdbIds[0]).toBe(1010);
     expect(body.removedTmdbIds[49]).toBe(1059);
+  });
+
+  it("never sends more kept ids than the route will accept", { timeout: 10000 }, async () => {
+    vi.useFakeTimers();
+    const { ids, get } = longRound(51);
+    const calls = stubApi({ get });
+    await renderResults();
+
+    fireEvent.click(screen.getByRole("tab", { name: /picks/i }));
+    const keepButtons = within(screen.getByRole("tabpanel")).getAllByRole("button", {
+      name: /^Keep Film /,
+    });
+    expect(keepButtons).toHaveLength(ids.length);
+    for (const button of keepButtons) {
+      fireEvent.click(button);
+    }
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("regenerate"));
+    });
+
+    // The lowest-ranked keep is the one to drop.
+    expect(matchBody(matchCalls(calls)[0]).keptTmdbIds).toEqual(ids.slice(0, 50));
   });
 
   it("keeps the current picks on screen when a refinement round fails", async () => {
@@ -410,8 +431,8 @@ describe("results page", () => {
   });
 
   it("withholds a retry once the month's budget is spent", async () => {
-    // The cap counts `recommendations` rows since the 1st of the UTC month, and
-    // a refusal writes no row — so the count a retry is measured against cannot
+    // The cap counts rounds asked for since the 1st of the UTC month, and a
+    // refusal is not counted — so the count a retry is measured against cannot
     // move until the month rolls over or an operator raises the limit. It is the
     // same shape as `daily_limit`, over a longer window; only `rate_limited`,
     // the provider's own 429, is the momentary one.
@@ -420,7 +441,7 @@ describe("results page", () => {
       match: {
         status: 429,
         body: {
-          error: "We're getting a lot of requests right now, try again later",
+          error: "The app has used up its matches for now. That's on us, not you.",
           kind: "monthly_cap",
         },
       },
@@ -432,8 +453,25 @@ describe("results page", () => {
     });
     await settleNarrative();
 
-    expect(screen.getByRole("alert").textContent).toContain("a lot of requests");
+    expect(screen.getByRole("alert").textContent).toContain("used up its matches");
+    // The provider's momentary 429 may say everyone picked tonight. This one
+    // lasts until the month turns, so it must not suggest tomorrow will do.
+    expect(screen.queryByText("Everyone picked tonight")).toBeNull();
     expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
+  });
+
+  it("moves focus to the new round's heading, but leaves it alone on first load", async () => {
+    vi.useFakeTimers();
+    stubApi({});
+    await renderResults();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("regenerate"));
+    });
+    await settleNarrative();
+
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
   });
 
   it("moves focus to a failed round so a keyboard user is not stranded", async () => {

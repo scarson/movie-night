@@ -64,7 +64,16 @@ export async function verifyJWT(
 /** Re-export decodeJwt for use in OAuth callback (decodes Google's ID token without verification). */
 export { decodeJwt };
 
-/** Validate a returnTo URL to prevent open redirects. Must start with / but not //. No backslashes. */
+/** Never a real host: a returnTo that resolves anywhere else has left the app. */
+const RETURN_TO_BASE = "https://internal.invalid";
+
+/**
+ * Reduces a returnTo to an in-app path, or "/" if it could lead off the app's
+ * origin. The verdict is on what the URL parser resolves, not on the string: the
+ * parser deletes tab, LF and CR, so "/<tab>/evil.com" has a harmless-looking
+ * prefix and resolves to evil.com. The last check covers dot segments, where
+ * "/.//evil.com" stays on the origin but normalises to a protocol-relative path.
+ */
 export function validateReturnTo(returnTo: string | null): string {
   if (
     !returnTo ||
@@ -74,7 +83,15 @@ export function validateReturnTo(returnTo: string | null): string {
   ) {
     return "/";
   }
-  return returnTo;
+  let url: URL;
+  try {
+    url = new URL(returnTo, RETURN_TO_BASE);
+  } catch {
+    return "/";
+  }
+  if (url.origin !== RETURN_TO_BASE) return "/";
+  const path = url.pathname + url.search + url.hash;
+  return path.startsWith("//") ? "/" : path;
 }
 
 // ── Session lifecycle ────────────────────────────────────────
@@ -115,15 +132,27 @@ export async function enforceSessionLimit(db: D1Database, userId: string): Promi
 
 // ── Request authentication ───────────────────────────────────
 
+function withinRotationGrace(rotatedAt: string, nowMs: number): boolean {
+  return nowMs - new Date(rotatedAt).getTime() < ROTATION_GRACE_MS;
+}
+
 /**
  * Authenticate an incoming request via JWT cookie.
  * If the JWT is expired but a valid refresh token exists, rotates both tokens.
  * Callers MUST merge the returned headers into their response (they may contain Set-Cookie).
+ *
+ * Pass `rotate: false` on a route that can outlast ROTATION_GRACE_MS. The
+ * replacement token travels only in the response, so rotating at the start of a
+ * slow handler leaves the browser holding a spent token until it finishes, and
+ * loses the session outright if the user navigates away first. The refresh token
+ * is held to the same expiry, deletion and grace rules; it is just not spent, and
+ * the next request to a rotating route renews both cookies.
  */
 export async function authenticateRequest(
   request: NextRequest,
   db: D1Database,
-  jwtSecret: string
+  jwtSecret: string,
+  { rotate = true }: { rotate?: boolean } = {}
 ): Promise<{
   user: { userId: string; email: string } | null;
   headers: Headers;
@@ -183,6 +212,11 @@ export async function authenticateRequest(
     return { user: null, headers };
   }
 
+  if (!rotate) {
+    const usable = session.rotated_at === null || withinRotationGrace(session.rotated_at, nowMs);
+    return { user: usable ? user : null, headers };
+  }
+
   const newRefreshToken = crypto.randomUUID();
   const newTokenHash = await sha256(newRefreshToken);
   const expiresAt = new Date(
@@ -232,7 +266,7 @@ export async function authenticateRequest(
     const withinGrace =
       rotated?.rotated_at != null &&
       new Date(rotated.expires_at).getTime() > nowMs &&
-      nowMs - new Date(rotated.rotated_at).getTime() < ROTATION_GRACE_MS;
+      withinRotationGrace(rotated.rotated_at, nowMs);
 
     return { user: withinGrace ? user : null, headers };
   }

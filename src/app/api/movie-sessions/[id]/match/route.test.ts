@@ -5,11 +5,13 @@ import { describe, it, expect, beforeEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import Anthropic, { APIError, APIConnectionError } from "@anthropic-ai/sdk";
-import type { Message } from "@anthropic-ai/sdk/resources/messages";
+import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import { createFakeD1, loadMigration, withFailingStatement, injectedFailureCount } from "@/test/fake-d1";
+import { apiMessage, modelReply, type ModelReply } from "@/test/model-reply";
 import { recordStatements } from "@/test/statement-recorder";
-import { createJWT } from "@/lib/auth";
+import { createJWT, sha256 } from "@/lib/auth";
 import { createMovieSession, insertRecommendation } from "@/lib/movie-sessions";
+import { deleteAccount } from "@/lib/account";
 import { leaveGroup } from "@/lib/groups";
 import { PROMPT_VERSION } from "@/lib/matching";
 import type { MatchingResponse } from "@/types/matching";
@@ -120,28 +122,15 @@ function validResponse(tmdbIds: number[]): MatchingResponse {
   };
 }
 
-/** Leading thinking block included deliberately — the engine must find() the text block. */
-function apiMessage(text: string, stopReason = "end_turn"): Message {
-  return {
-    content: [
-      { type: "thinking", thinking: "", signature: "x" },
-      { type: "text", text },
-    ],
-    stop_reason: stopReason,
-    usage: { input_tokens: 100, output_tokens: 200 },
-  } as unknown as Message;
-}
-
 type CreateStub = ReturnType<typeof vi.fn>;
 
-function stubAnthropic(outcomes: Array<Message | Error>): CreateStub {
+function stubAnthropic(outcomes: Array<Message | Error | ModelReply>): CreateStub {
   let call = 0;
-  const create = vi.fn(async (params: unknown) => {
-    void params;
+  const create = vi.fn(async (params: MessageCreateParamsNonStreaming) => {
     const outcome = outcomes[Math.min(call, outcomes.length - 1)];
     call++;
     if (outcome instanceof Error) throw outcome;
-    return outcome;
+    return typeof outcome === "function" ? outcome(params) : outcome;
   });
   // Must be a `function` (not an arrow) so `new Anthropic(...)` can construct it.
   vi.mocked(Anthropic).mockImplementation(function (this: unknown) {
@@ -189,7 +178,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     const sessionId = await setup(db);
     await seedUser(db, "outsider", "Mallory");
-    const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+    const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
 
     expect((await postMatch(sessionId, "outsider")).status).toBe(404);
     expect((await postMatch("no-such-session", "u1")).status).toBe(404);
@@ -200,7 +189,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     const sessionId = await setup(db);
-    const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+    const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
 
     expect((await postMatch(sessionId, "u1", "broken{{{")).status).toBe(400);
     expect((await postMatch(sessionId, "u1", "null")).status).toBe(400);
@@ -219,7 +208,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     const sessionId = await setup(db);
-    stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+    stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const response = await postMatch(sessionId, "u1", { steeringFeedback: "s".repeat(300) });
@@ -233,7 +222,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     const sessionId = await setup(db);
     const engineResponse = validResponse([27205, 155, 603]);
-    const create = stubAnthropic([apiMessage(JSON.stringify(engineResponse))]);
+    const create = stubAnthropic([modelReply(engineResponse)]);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const response = await postMatch(sessionId, "u1");
@@ -268,12 +257,41 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     expect(row).toMatchObject({
       round_number: 1,
       model: "claude-sonnet-5",
-      prompt_version: "p1.3",
+      prompt_version: PROMPT_VERSION,
     });
     expect(JSON.parse(row!.candidate_snapshot as string).sort((a: number, b: number) => a - b)).toEqual(
       [155, 550, 603, 680, 27205]
     );
     expect(JSON.parse(row!.ai_response as string)).toEqual(engineResponse);
+  });
+
+  it("stores a round that account deletion can remove a member from completely", async () => {
+    // The whole path on purpose. The scrub finds a person by the userId in the
+    // stored round, so it is only as good as what the match route wrote there.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const written = validResponse([27205, 155, 603]);
+    written.tasteMap.overlap = {
+      summary: "Alex and Sam agree on heists.",
+      sharedVibes: ["Alex-approved"],
+      tensionPoints: ["Alex wants an ending; Sam wants a question."],
+    };
+    written.conversational = "Alex, this one is yours.";
+    stubAnthropic([modelReply(written)]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    expect((await postMatch(sessionId, "u1")).status).toBe(200);
+    await deleteAccount(db, "u2");
+    logSpy.mockRestore();
+
+    const row = await db
+      .prepare("SELECT ai_response FROM recommendations WHERE session_id = ?")
+      .bind(sessionId)
+      .first<{ ai_response: string }>();
+    expect(row!.ai_response).not.toContain("Alex");
+    expect(row!.ai_response).not.toContain('"u2"');
+    expect(row!.ai_response).toContain("Sam wants a question");
   });
 
   it("accumulates removed ids across rounds and passes kept/removed titles to the prompt", async () => {
@@ -291,7 +309,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     });
     // 155 and 603 are excluded from the pool, so the model can only name the
     // three titles that survive the removal filter.
-    const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 550, 680])))]);
+    const create = stubAnthropic([modelReply(validResponse([27205, 550, 680]))]);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     // 603 and 27205 both appeared in round 1's recommendations, so they are ids
@@ -324,6 +342,133 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     expect(JSON.parse(row!.kept_tmdb_ids)).toEqual([27205]);
   });
 
+  it("leaves the refresh token unspent, because the reply can take longer than its grace", async () => {
+    // Rotating here would send the replacement only when the model answers. By
+    // then the old token's 30 seconds are over, and a second tab is signed out.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    await db
+      .prepare(
+        "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, 'u1', ?, ?)"
+      )
+      .bind(
+        await sha256("refresh"),
+        new Date(Date.now() + 86_400_000).toISOString(),
+        new Date().toISOString()
+      )
+      .run();
+    stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const { POST } = await import("./route");
+    const response = await POST(
+      new NextRequest(`https://example.com/api/movie-sessions/${sessionId}/match`, {
+        method: "POST",
+        headers: { cookie: "mn-refresh=refresh", "content-type": "application/json" },
+        body: "{}",
+      }),
+      { params: Promise.resolve({ id: sessionId }) }
+    );
+    logSpy.mockRestore();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    const { results } = await db.prepare("SELECT rotated_at FROM sessions").all();
+    expect(results).toEqual([{ rotated_at: null }]);
+  });
+
+  it("refuses a body too large to be a real request, before spending anything", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+
+    const response = await postMatch(sessionId, "u1", { padding: "x".repeat(70_000) });
+
+    expect(response.status).toBe(413);
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  it("tells the model what it already showed when nothing was rated", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const create = stubAnthropic([
+      modelReply(validResponse([27205, 155, 603])),
+      modelReply(validResponse([550, 680, 155])),
+      modelReply(validResponse([27205, 155, 603])),
+    ]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    for (let round = 1; round <= 3; round++) {
+      expect((await postMatch(sessionId, "u1")).status).toBe(200);
+    }
+    logSpy.mockRestore();
+
+    const [first, second, third] = create.mock.calls.map(
+      ([params]) => (params as { system: string }).system
+    );
+    expect(first).not.toContain("previous round");
+    expect(second).toContain(
+      "The previous round recommended, best match first: Inception (tmdbId 27205), The Dark Knight (tmdbId 155), The Matrix (tmdbId 603)"
+    );
+    // A film shown in both rounds is listed once, under the later one.
+    expect(third).toContain(
+      "The previous round recommended, best match first: Fight Club (tmdbId 550), Pulp Fiction (tmdbId 680), The Dark Knight (tmdbId 155)"
+    );
+    expect(third).toContain(
+      "Rounds before that also showed: Inception (tmdbId 27205), The Matrix (tmdbId 603)"
+    );
+  });
+
+  it("does not ask to keep a film the session has already rejected", async () => {
+    // Two people on one results link: the second screen is a round behind and
+    // still offers a heart for something the first one removed.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const create = stubAnthropic([
+      modelReply(validResponse([27205, 155, 603])),
+      modelReply(validResponse([155, 603, 550])),
+    ]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await postMatch(sessionId, "u1");
+    await postMatch(sessionId, "u1", { removedTmdbIds: [27205] });
+    await postMatch(sessionId, "u2", { keptTmdbIds: [27205, 155] });
+    logSpy.mockRestore();
+
+    const { system } = create.mock.calls[2][0] as { system: string };
+    const keepLine = system.split("\n").find((line) => line.includes("KEEP"))!;
+    expect(keepLine).toContain("The Dark Knight (tmdbId 155)");
+    expect(keepLine).not.toContain("Inception");
+  });
+
+  it("does not ask to keep a film that a dealbreaker added since has ruled out", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    await db.prepare("UPDATE titles SET genres = '[\"Horror\"]' WHERE tmdb_id = 27205").run();
+    const create = stubAnthropic([
+      modelReply(validResponse([27205, 155, 603])),
+      modelReply(validResponse([155, 603, 550])),
+    ]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await postMatch(sessionId, "u1");
+    await seedProfile(db, "u2", "[]", "[]");
+    await db.prepare("UPDATE profiles SET dealbreakers = '[\"Horror\"]' WHERE user_id = 'u2'").run();
+    const response = await postMatch(sessionId, "u1", { keptTmdbIds: [27205, 155] });
+    logSpy.mockRestore();
+
+    expect(response.status).toBe(200);
+    const { system } = create.mock.calls[1][0] as { system: string };
+    const keepLine = system.split("\n").find((line) => line.includes("KEEP"))!;
+    expect(keepLine).toContain("The Dark Knight (tmdbId 155)");
+    expect(keepLine).not.toContain("Inception");
+  });
+
   it("rejects round 11 with 429 round_limit and the locked message, without calling the model", async () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
@@ -339,7 +484,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         candidateSnapshot: [],
       });
     }
-    const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+    const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
 
     const response = await postMatch(sessionId, "u1");
     expect(response.status).toBe(429);
@@ -350,36 +495,83 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("rejects with 429 monthly_cap when the monthly recommendation count hits MONTHLY_MATCH_LIMIT", async () => {
+  describe("the global monthly cap", () => {
+    it("counts rounds that were paid for and failed, across every session", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "1"), ctx: {} } as never);
+      const sessionId = await setup(db);
+      const { sessionId: otherSession } = await createMovieSession(db, {
+        userId: "u2",
+        groupId: "grp1",
+        moodVibes: [],
+        moodText: "",
+        discoverNew: false,
+        isQuickMatch: false,
+        roughDay: false,
+      });
+      const create = stubAnthropic([modelReply(validResponse([27205, 155]))]);
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+      const first = await postMatch(otherSession, "u2");
+      const second = await postMatch(sessionId, "u1");
+      logSpy.mockRestore();
+
+      expect((await first.json<Record<string, string>>()).kind).toBe("thin_results");
+      expect(second.status).toBe(429);
+      expect((await second.json<Record<string, string>>()).kind).toBe("monthly_cap");
+      expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not use up anyone's own daily allowance when it refuses them", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "0"), ctx: {} } as never);
+      const sessionId = await setup(db);
+      const earlier = new Date(Date.now() - 60_000).toISOString();
+      await db.prepare("INSERT INTO rate_limit_log (scope, key, at) VALUES ('match', 'u1', ?)").bind(earlier).run();
+
+      expect((await postMatch(sessionId, "u1")).status).toBe(429);
+
+      const { results } = await db.prepare("SELECT scope, key, at FROM rate_limit_log").all();
+      expect(results).toEqual([{ scope: "match", key: "u1", at: earlier }]);
+    });
+
+    it("is not drawn down by someone already over their own daily limit", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "1"), ctx: {} } as never);
+      const sessionId = await setup(db);
+      stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+      for (let i = 0; i < 30; i++) {
+        await db
+          .prepare("INSERT INTO rate_limit_log (scope, key, at) VALUES ('match', 'u1', ?)")
+          .bind(new Date().toISOString())
+          .run();
+      }
+
+      expect((await postMatch(sessionId, "u1")).status).toBe(429);
+      const other = await postMatch(sessionId, "u2");
+      logSpy.mockRestore();
+
+      expect(other.status).toBe(200);
+    });
+  });
+
+  it("answers thin_results without paying for a call when too few candidates remain", async () => {
+    // Three picks have to survive validation against the candidate list, so with
+    // fewer than three candidates no reply could succeed.
     const db = createFakeD1(loadMigration());
-    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "1"), ctx: {} } as never);
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     const sessionId = await setup(db);
-    // One row this month, in a DIFFERENT session — the cap is global.
-    const { sessionId: otherSession } = await createMovieSession(db, {
-      userId: "u1",
-      groupId: "grp1",
-      moodVibes: [],
-      moodText: "",
-      discoverNew: false,
-      isQuickMatch: false,
-      roughDay: false,
-    });
-    await insertRecommendation(db, {
-      sessionId: otherSession,
-      roundNumber: 1,
-      aiResponse: validResponse([27205, 155, 603]),
-      keptTmdbIds: [],
-      removedTmdbIds: [],
-      steeringFeedback: "",
-      candidateSnapshot: [],
-    });
-    const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+    await db.prepare("DELETE FROM titles WHERE tmdb_id NOT IN (27205, 155)").run();
+    const create = stubAnthropic([modelReply(validResponse([27205, 155]))]);
 
     const response = await postMatch(sessionId, "u1");
-    expect(response.status).toBe(429);
-    const body = await response.json<Record<string, string>>();
-    expect(body.kind).toBe("monthly_cap");
+
+    expect(response.status).toBe(502);
+    expect((await response.json<Record<string, string>>()).kind).toBe("thin_results");
     expect(create).not.toHaveBeenCalled();
+    const { results } = await db.prepare("SELECT * FROM rate_limit_log").all();
+    expect(results).toEqual([]);
   });
 
   describe("per-user daily match limit", () => {
@@ -400,7 +592,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
       const sessionId = await setup(db);
-      const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
       await seedMatchAttempts(db, "u1", 30, new Date(Date.now() - 60 * 60 * 1000).toISOString());
 
       const response = await postMatch(sessionId, "u1");
@@ -414,7 +606,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
       const sessionId = await setup(db);
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
       await seedMatchAttempts(db, "u2", 30, new Date(Date.now() - 60 * 60 * 1000).toISOString());
       await seedMatchAttempts(db, "u1", 30, new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString());
@@ -450,7 +642,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         ctx: {},
       } as never);
       const sessionId = await setup(db);
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
       const response = await postMatch(sessionId, "u1");
       logSpy.mockRestore();
@@ -461,7 +653,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "0"), ctx: {} } as never);
       const sessionId = await setup(db);
-      const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
 
       const response = await postMatch(sessionId, "u1");
 
@@ -514,7 +706,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     const sessionId = await setup(db);
-    stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155])))]);
+    stubAnthropic([modelReply(validResponse([27205, 155]))]);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const response = await postMatch(sessionId, "u1");
@@ -600,7 +792,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
       const sessionId = await setup(db);
-      const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
 
       await leaveGroup(db, "u2", "grp1");
       const response = await postMatch(sessionId, "u2");
@@ -622,7 +814,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
       const sessionId = await setup(db);
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       await leaveGroup(db, "u2", "grp1");
@@ -630,6 +822,33 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       logSpy.mockRestore();
 
       expect(response.status).toBe(200);
+    });
+
+    it("keeps someone who has left out of the prompt, and matches for whoever is still there", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+      const sessionId = await setup(db);
+      await seedProfile(db, "u1", "[27205]", "[]");
+      await seedProfile(db, "u2", "[603]", "[]");
+      const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+      await leaveGroup(db, "u2", "grp1");
+      await db.prepare("UPDATE profiles SET vibes = '[\"Post-Split\"]' WHERE user_id = 'u2'").run();
+      const response = await postMatch(sessionId, "u1");
+      logSpy.mockRestore();
+
+      expect(response.status).toBe(200);
+      const params = create.mock.calls[0][0] as { system: string; messages: Array<{ content: string }> };
+      const user = params.messages[0].content;
+      expect(user).toContain("Member: Sam");
+      expect(user).not.toContain("Alex");
+      expect(user).not.toContain("Post-Split");
+      // One member left means the solo brief: a group prompt would ask the
+      // model for overlap with nobody.
+      expect(params.system).toContain("solo movie night");
+      const body = await response.json<Record<string, any>>();
+      expect(body.response.tasteMap.members.map((m: { userId: string }) => m.userId)).toEqual(["u1"]);
     });
 
     it("lets a solo session's creator match — they always hold their own __solo__ membership", async () => {
@@ -646,7 +865,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         isQuickMatch: true,
         roughDay: false,
       });
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       const response = await postMatch(sessionId, "u1");
@@ -664,6 +883,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     await seedUser(db, "u1", "Sam");
+    await seedUser(db, "u2", "Alex"); // Named in the stored rounds; not in this group.
     await seedGroupWithMembers(db, "grp1", ["u1"]);
     // formatTitleRefs drops any id with no titles row, so the catalog must hold
     // every removed id or the list never reaches the cap.
@@ -691,7 +911,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         candidateSnapshot: [],
       });
     }
-    const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+    const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const response = await postMatch(sessionId, "u1", { removedTmdbIds: [500] });
@@ -721,7 +941,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       steeringFeedback: "",
       candidateSnapshot: [27205, 155, 603],
     });
-    const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 550, 680])))]);
+    const create = stubAnthropic([modelReply(validResponse([27205, 550, 680]))]);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const response = await postMatch(sessionId, "u1", { removedTmdbIds: [603] });
@@ -756,7 +976,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         steeringFeedback: "",
         candidateSnapshot: [27205, 155, 603],
       });
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 603, 550])))]);
+      stubAnthropic([modelReply(validResponse([27205, 603, 550]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       const response = await postMatch(sessionId, "u1", { removedTmdbIds: [155, 999] });
@@ -774,7 +994,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
       const sessionId = await setup(db);
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       const response = await postMatch(sessionId, "u1", { removedTmdbIds: [27205, 155] });
@@ -801,7 +1021,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         steeringFeedback: "",
         candidateSnapshot: [27205, 155, 603],
       });
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([550, 680, 603])))]);
+      stubAnthropic([modelReply(validResponse([550, 680, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       await postMatch(sessionId, "u1", { removedTmdbIds: [27205, 155] });
@@ -827,7 +1047,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         steeringFeedback: "",
         candidateSnapshot: [27205],
       });
-      const create = stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       await postMatch(sessionId, "u1", { keptTmdbIds: [27205, 680] });
@@ -856,7 +1076,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         steeringFeedback: "",
         candidateSnapshot: [27205, 155, 603],
       });
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([550, 680, 603])))]);
+      stubAnthropic([modelReply(validResponse([550, 680, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       await postMatch(sessionId, "u1", { removedTmdbIds: [155, 999] });
@@ -877,6 +1097,35 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     });
   });
 
+  it("does not store a round about someone who deleted their account while it was running", async () => {
+    // The scrub has already run by the time the reply lands, so storing it
+    // would put the name straight back.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const reply = modelReply(validResponse([27205, 155, 603]));
+    const create = stubAnthropic([reply]);
+    create.mockImplementationOnce(async (params: MessageCreateParamsNonStreaming) => {
+      await deleteAccount(db, "u2");
+      return reply(params);
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const response = await postMatch(sessionId, "u1");
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "Someone in this group just deleted their account — try again without them",
+      kind: "member_deleted",
+    });
+    const rows = await db.prepare("SELECT id FROM recommendations").all();
+    expect(rows.results).toEqual([]);
+
+    // The retry the message offers has to work.
+    expect((await postMatch(sessionId, "u1")).status).toBe(200);
+    logSpy.mockRestore();
+  });
+
   describe("a D1 failure after the billed call", () => {
     it("returns the paid round with an empty titles map when hydration fails", async () => {
       // Not a concurrency test: withFailingStatement makes one already-reached
@@ -890,7 +1139,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       });
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(failing), ctx: {} } as never);
       const engineResponse = validResponse([27205, 155, 603]);
-      stubAnthropic([apiMessage(JSON.stringify(engineResponse))]);
+      stubAnthropic([modelReply(engineResponse)]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -916,7 +1165,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       const sessionId = await setup(db);
       const failing = withFailingStatement(db, { match: "INSERT INTO recommendations" });
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(failing), ctx: {} } as never);
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+      stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
       const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
@@ -965,7 +1214,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       roughDay: false,
       memberFlags: { u2: { roughDay: true } },
     });
-    stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 155, 603])))]);
+    stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
     const response = await postMatch(sessionId, "u1");
@@ -1013,7 +1262,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       const { db, roundTrips } = recordStatements(base);
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
       const sessionId = await setupSecondRound(base);
-      stubAnthropic([apiMessage(JSON.stringify(validResponse([27205, 603, 550])))]);
+      stubAnthropic([modelReply(validResponse([27205, 603, 550]))]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       const response = await postMatch(sessionId, "u1", secondRoundBody);
@@ -1021,12 +1270,12 @@ describe("POST /api/movie-sessions/[id]/match", () => {
 
       expect(response.status).toBe(200);
       // The session lookup and the live-membership probe (which needs the
-      // session's group id), the five reads that depend on nothing but the
-      // session id, the per-user spend count, its record and its prune, the
-      // candidate pool, one title hydration for every name the prompt needs,
-      // the insert, and the response hydration.
-      expect(roundTrips).toHaveLength(10);
-      expect(Math.max(...roundTrips.map((trip) => trip.length))).toBe(5);
+      // session's group id), the four reads that depend on nothing but the
+      // session id, the candidate pool, one title hydration for every name the
+      // prompt needs, the per-user and the monthly claim with a prune each, the
+      // insert, and the response hydration.
+      expect(roundTrips).toHaveLength(11);
+      expect(Math.max(...roundTrips.map((trip) => trip.length))).toBe(4);
     });
 
     it("returns the same round, response and titles it did before the reads were collapsed", async () => {
@@ -1034,7 +1283,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
       const sessionId = await setupSecondRound(db);
       const engineResponse = validResponse([27205, 603, 550]);
-      const create = stubAnthropic([apiMessage(JSON.stringify(engineResponse))]);
+      const create = stubAnthropic([modelReply(engineResponse)]);
       const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
 
       const response = await postMatch(sessionId, "u1", secondRoundBody);
@@ -1060,10 +1309,10 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         "Do NOT recommend any of these movies (already rejected): The Dark Knight (tmdbId 155), Pulp Fiction (tmdbId 680)"
       );
       expect(params.messages[0].content).toContain(
-        "Member: Sam\n- Comfort movies: Inception\n- Watchlist: The Dark Knight"
+        "Member: Sam\n- Id: m1\n- Comfort movies: Inception\n- Watchlist: The Dark Knight"
       );
       expect(params.messages[0].content).toContain(
-        "Member: Alex\n- Comfort movies: The Matrix\n- Watchlist: Fight Club"
+        "Member: Alex\n- Id: m2\n- Comfort movies: The Matrix\n- Watchlist: Fight Club"
       );
     });
   });

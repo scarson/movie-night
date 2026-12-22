@@ -18,7 +18,9 @@ obvious heuristics do not work.
 2. selects every `recommendations` row reachable by
    `JOIN session_members sm ON sm.session_id = r.session_id WHERE sm.user_id = ?` — i.e. **every
    round of every session the user was a member of, across every group**;
-3. rewrites `tasteMap.members[].name` for their own entry (keyed on `userId`, always exact);
+3. rewrites `tasteMap.members[].name` for their own entry (keyed on `userId`;
+   *correction, 2026-12-22: not exact when this was written — the model was never told any
+   userId, so the match usually failed. The server has assigned them since*);
 4. builds `new RegExp("(?<![\\p{L}\\p{N}])" + escaped(name) + "(?![\\p{L}\\p{N}])", "giu")` and
    replaces every match with `[deleted user]` in four prose fields: `conversational`,
    `tasteMap.overlap.summary`, **every** member's `tasteMap.members[].summary` (not only the

@@ -6,9 +6,10 @@ import { APIError, APIConnectionError } from "@anthropic-ai/sdk";
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import { GENRE_TAG_TO_TMDB, GENRE_TAGS } from "@/config/tags";
 import { parseJsonColumn, chunk, D1_IN_CHUNK_SIZE } from "@/lib/db";
-import { MATCHING_RESPONSE_SCHEMA, type MatchingResponse, type Recommendation } from "@/types/matching";
+import { logEvent } from "@/lib/log";
+import { matchingResponseSchema, type MatchingResponse, type Recommendation } from "@/types/matching";
 
-export const PROMPT_VERSION = "p1.3";
+export const PROMPT_VERSION = "p1.4";
 export const MATCHING_MODEL = "claude-sonnet-5";
 
 // ── Input clamps (enforced here as defense-in-depth; routes also validate) ──
@@ -32,7 +33,7 @@ const MAX_REMOVED_TITLE_ENTRIES = 100;
 const MAX_TAG_LIST_ENTRIES = 30;
 const CANDIDATE_POOL_SIZE = 250;
 const CANDIDATE_CAP = 200;
-const MIN_SURVIVING_RECOMMENDATIONS = 3;
+export const MIN_SURVIVING_RECOMMENDATIONS = 3;
 
 // ── Error taxonomy ───────────────────────────────────────────
 
@@ -55,11 +56,14 @@ const KIND_MESSAGES: Record<MatchingErrorKind, string> = {
 
 export class MatchingError extends Error {
   readonly kind: MatchingErrorKind;
+  /** The ids that failed validation, when they are why the reply was refused. */
+  readonly droppedIds: number[];
 
-  constructor(kind: MatchingErrorKind, message?: string) {
-    super(message ?? KIND_MESSAGES[kind]);
+  constructor(kind: MatchingErrorKind, droppedIds: number[] = []) {
+    super(KIND_MESSAGES[kind]);
     this.name = "MatchingError";
     this.kind = kind;
+    this.droppedIds = droppedIds;
   }
 }
 
@@ -196,6 +200,10 @@ export interface MatchingPromptInput {
   discoverNew: boolean;
   keptTitles: string[];
   removedTitles: string[];
+  /** The latest round's picks in rank order, whatever was said about them. */
+  previousRoundTitles: string[];
+  /** Everything shown before that round and not in it, newest first. */
+  earlierRoundTitles: string[];
   steeringFeedback: string;
   candidates: CandidateTitle[];
   solo: boolean;
@@ -336,8 +344,29 @@ function computeWeightNote(members: PromptMember[]): string {
   return `Preference weighting (PRIVATE — apply silently): lean generously toward the group's shared comfort zone rather than a strict average of individual preferences. Never surface this weighting in any output: do not mention it or name whose preferences were prioritized.`;
 }
 
+export interface MatchingPrompt {
+  system: string;
+  user: string;
+  /** The ids stated in the member blocks, in member order. */
+  memberIds: string[];
+}
+
+/**
+ * What a member is called in the prompt's structured fields. Two members can
+ * share a name, and the database id is personal data the model has no use for,
+ * so each block carries its position instead. bindMembers() maps it back.
+ */
+function promptMemberId(index: number): string {
+  return `m${index + 1}`;
+}
+
+/** A member's name exactly as the prompt spells it, and so as the prose will. */
+function promptMemberName(name: string): string {
+  return sanitizePromptText(name, MAX_NAME_CHARS);
+}
+
 /** Builds the member-generic system + user prompt pair for a matching call. */
-export function buildMatchingPrompt(input: MatchingPromptInput): { system: string; user: string } {
+export function buildMatchingPrompt(input: MatchingPromptInput): MatchingPrompt {
   const roleLine = input.solo
     ? "You are a movie recommendation engine for a solo movie night. Your job is to analyze the viewer's taste profile and recommend movies that fit it and tonight's mood."
     : "You are a movie recommendation engine for a group movie night. Your job is to analyze each member's taste profile, find where their tastes overlap, and recommend movies that work for everyone.";
@@ -357,9 +386,19 @@ export function buildMatchingPrompt(input: MatchingPromptInput): { system: strin
   const removedTitles = input.removedTitles
     .slice(0, MAX_REMOVED_TITLE_ENTRIES)
     .map((title) => sanitizePromptText(title, MAX_TITLE_ENTRY_CHARS));
+  const previousRoundTitles = clampTitleList(input.previousRoundTitles);
+  const earlierRoundTitles = clampTitleList(input.earlierRoundTitles);
   const refinementNote =
-    keptTitles.length > 0 || removedTitles.length > 0
+    keptTitles.length > 0 || removedTitles.length > 0 || previousRoundTitles.length > 0
       ? `\nREFINEMENT ROUND:${
+          previousRoundTitles.length > 0
+            ? `\n- The previous round recommended, best match first: ${previousRoundTitles.join(", ")}`
+            : ""
+        }${
+          earlierRoundTitles.length > 0
+            ? `\n- Rounds before that also showed: ${earlierRoundTitles.join(", ")}`
+            : ""
+        }${
           keptTitles.length > 0
             ? `\n- KEEP these movies in your recommendations (they liked them): ${keptTitles.join(", ")}`
             : ""
@@ -367,7 +406,7 @@ export function buildMatchingPrompt(input: MatchingPromptInput): { system: strin
           removedTitles.length > 0
             ? `\n- Do NOT recommend any of these movies (already rejected): ${removedTitles.join(", ")}`
             : ""
-        }\n- Fill remaining slots with fresh suggestions that weren't in the previous round.`
+        }\n- For the remaining slots, prefer movies not shown in any earlier round. Being shown before is not a rejection: repeat one only when nothing else in the list fits nearly as well.`
       : "";
 
   const steering = sanitizePromptText(input.steeringFeedback, MAX_STEERING_CHARS);
@@ -392,9 +431,10 @@ export function buildMatchingPrompt(input: MatchingPromptInput): { system: strin
       ? "overlap describes where the tastes of the members who have saved something converge, and never claims convergence with a member marked NOTHING SAVED; tensionPoints names the key taste conflicts among those members."
       : "overlap describes where their tastes converge; tensionPoints names the key taste conflicts.";
 
+  const idRule = "Never write an Id in any other field: refer to people by name.";
   const tasteMapNote = input.solo
-    ? `TASTE MAP: This is a solo session. tasteMap.members must contain exactly one entry (the viewer, identified by their userId). ${soloOverlap}`
-    : `TASTE MAP: tasteMap.members must contain exactly one entry per member (identified by their userId). ${groupOverlap}`;
+    ? `TASTE MAP: This is a solo session. tasteMap.members must contain exactly one entry, for the viewer, with userId set to the value on their Id line. ${idRule} ${soloOverlap}`
+    : `TASTE MAP: tasteMap.members must contain exactly one entry per member, with userId set to the value on that member's Id line. ${idRule} ${groupOverlap}`;
 
   const toneNote = input.solo
     ? "Tone for conversational: Warm and clear but not performatively familiar. Explain reasoning like a thoughtful reviewer, not a friend. Address the viewer directly by name. Plain text — bold with **Title** markers is allowed, no other markup."
@@ -419,14 +459,15 @@ ${guardrail}
 CRITICAL RULES:
 - Recommend ONLY movies from the CANDIDATES list in the user message, identified by their tmdbId. NEVER invent or hallucinate movie titles or ids.
 - Recommend 5-7 movies, sorted by matchScore descending. matchScore is an integer from 0 to 100.
+- A dealbreaker is absolute. Never recommend a movie that matches anything on a member's Dealbreakers line, whether as a genre, a mood or an element of the story, however well it fits otherwise. No preference weighting overrides a dealbreaker.
 - ${discoveryNote}${refinementNote}${steeringNote}
 
 ${tasteMapNote}${emptyProfileNote}
 
 ${toneNote}`;
 
-  const memberBlocks = input.members.map((m) => {
-    const name = sanitizePromptText(m.name, MAX_NAME_CHARS);
+  const memberIds = input.members.map((_, index) => promptMemberId(index));
+  const memberBlocks = input.members.map((m, index) => {
     // Without this line an empty profile is three "None selected" values and two
     // "None" ones, which reads as a description of someone rather than an absence
     // of one.
@@ -436,7 +477,10 @@ ${toneNote}`;
       // services, which this predicate excludes and the block still lists two
       // lines below. The first wording was falsified inside its own block.
       : "\n- NOTHING SAVED: this member has saved no taste preferences.";
-    return `Member: ${name}${emptyNote}
+    // On its own line, so that a name, which cannot contain a line break, can
+    // never state one.
+    return `Member: ${promptMemberName(m.name)}
+- Id: ${memberIds[index]}${emptyNote}
 - Comfort movies: ${listOr(clampTitleList(m.comfortTitles), "None selected")}
 - Watchlist: ${listOr(clampTitleList(m.watchlist), "None selected")}
 - Vibes: ${listOr(clampTags(m.vibes), "None selected")}
@@ -468,7 +512,7 @@ ${candidateLines.join("\n")}
 
 Analyze the profiles and recommend movies.`;
 
-  return { system, user };
+  return { system, user, memberIds };
 }
 
 // ── Response parsing ─────────────────────────────────────────
@@ -577,7 +621,7 @@ export function parseMatchingResponse(text: string, validTmdbIds: Set<number>): 
   }
 
   if (recommendations.length < MIN_SURVIVING_RECOMMENDATIONS) {
-    throw new MatchingError("thin_results");
+    throw new MatchingError("thin_results", droppedIds);
   }
 
   // The prompt asks for descending matchScore and ranked-list.tsx prints array
@@ -590,6 +634,30 @@ export function parseMatchingResponse(text: string, validTmdbIds: Set<number>): 
 
   const response = sanitizeStrings<MatchingResponse>({ ...shaped, recommendations });
   return { response, droppedIds };
+}
+
+/**
+ * Re-keys the taste map from the prompt's member ids to database ids. Identity
+ * is ours, not the model's: account deletion finds a person's entry by userId
+ * and an irreversible scrub cannot rest on a generated string. Entries must
+ * cover the members exactly once each; anything else is malformed.
+ */
+function bindMembers(response: MatchingResponse, members: PromptMember[]): MatchingResponse {
+  // Lower-cased because constrained decoding can return an enum value in another case.
+  const byId = new Map(
+    response.tasteMap.members.map((entry) => [entry.userId.trim().toLowerCase(), entry])
+  );
+  if (response.tasteMap.members.length !== members.length) throw new MatchingError("malformed");
+  const bound = members.map((member, index) => {
+    const entry = byId.get(promptMemberId(index));
+    if (!entry) throw new MatchingError("malformed");
+    return {
+      ...entry,
+      userId: member.userId,
+      name: stripAngleBrackets(promptMemberName(member.name)),
+    };
+  });
+  return { ...response, tasteMap: { ...response.tasteMap, members: bound } };
 }
 
 // ── Anthropic call ───────────────────────────────────────────
@@ -627,7 +695,7 @@ interface ClaudeCallResult {
  */
 export async function callClaude(
   env: { ANTHROPIC_API_KEY: string },
-  prompt: { system: string; user: string },
+  prompt: MatchingPrompt,
   clientFactory: MatchingClientFactory = defaultClientFactory
 ): Promise<ClaudeCallResult> {
   const client = clientFactory(env.ANTHROPIC_API_KEY);
@@ -641,7 +709,7 @@ export async function callClaude(
       thinking: { type: "adaptive" },
       output_config: {
         effort: "medium",
-        format: { type: "json_schema", schema: MATCHING_RESPONSE_SCHEMA },
+        format: { type: "json_schema", schema: matchingResponseSchema(prompt.memberIds) },
       },
     });
   } catch (err) {
@@ -651,7 +719,7 @@ export async function callClaude(
       if (err.status === 401 || err.status === 403) {
         // A revoked or rotated key is an operator condition. This line is the
         // only signal that distinguishes it from any other server-side failure.
-        console.error(JSON.stringify({ event: "provider_auth_failed", status: err.status }));
+        logEvent("provider_auth_failed", { status: err.status }, console.error);
         throw new MatchingError("provider_auth");
       }
       if (err.status === 429) throw new MatchingError("rate_limited");
@@ -703,7 +771,8 @@ export interface RunMatchingOptions {
  * Full matching flow: build prompt, call Claude, parse. Retries exactly once
  * on a malformed response (bad stop_reason, missing text block, or unparseable
  * JSON); all other error kinds propagate immediately. Emits one structured
- * matching_call log line per completed API call.
+ * line per API call: matching_call if a reply came back, provider_call_failed
+ * if none did.
  */
 export async function runMatching(options: RunMatchingOptions): Promise<MatchingResponse> {
   const { env, input, context, clientFactory = defaultClientFactory, log = console.log } = options;
@@ -713,8 +782,23 @@ export async function runMatching(options: RunMatchingOptions): Promise<Matching
   const MAX_ATTEMPTS = 2;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const startedAt = Date.now();
-    const call = await callClaude(env, prompt, clientFactory);
-    const latencyMs = Date.now() - startedAt;
+    const callFields = () => ({
+      group_id: context.groupId,
+      session_id: context.sessionId,
+      round: context.round,
+      model: MATCHING_MODEL,
+      prompt_version: PROMPT_VERSION,
+      latency_ms: Date.now() - startedAt,
+    });
+    let call: ClaudeCallResult;
+    try {
+      call = await callClaude(env, prompt, clientFactory);
+    } catch (err) {
+      const kind = err instanceof MatchingError ? err.kind : "unexpected";
+      logEvent("provider_call_failed", { ...callFields(), failure: kind }, log);
+      throw err;
+    }
+    const completedCallFields = callFields();
 
     let parsed: ParsedMatching | null = null;
     let failure: MatchingError | null = null;
@@ -722,29 +806,28 @@ export async function runMatching(options: RunMatchingOptions): Promise<Matching
       failure = new MatchingError("malformed");
     } else {
       try {
-        parsed = parseMatchingResponse(call.text, validTmdbIds);
+        const { response, droppedIds } = parseMatchingResponse(call.text, validTmdbIds);
+        parsed = { response: bindMembers(response, input.members), droppedIds };
       } catch (err) {
         if (!(err instanceof MatchingError)) throw err;
         failure = err;
       }
     }
 
-    log(
-      JSON.stringify({
-        event: "matching_call",
-        group_id: context.groupId,
-        session_id: context.sessionId,
-        round: context.round,
+    logEvent(
+      "matching_call",
+      {
+        ...completedCallFields,
         member_count: input.members.length,
         candidate_count: input.candidates.length,
-        model: MATCHING_MODEL,
-        prompt_version: PROMPT_VERSION,
-        latency_ms: latencyMs,
         tokens_in: call.inputTokens,
         tokens_out: call.outputTokens,
+        stop_reason: call.stopReason,
         response_valid: parsed !== null,
-        dropped_ids: parsed?.droppedIds ?? [],
-      })
+        failure: failure?.kind,
+        dropped_ids: parsed?.droppedIds ?? failure?.droppedIds ?? [],
+      },
+      log
     );
 
     if (parsed) return parsed.response;

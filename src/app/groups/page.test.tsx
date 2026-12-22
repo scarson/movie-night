@@ -236,9 +236,14 @@ describe("Groups page", () => {
     expect(await screen.findByText("Sunday Nights")).toBeDefined();
   });
 
-  it("accepts a pasted invite link, not just the bare code", async () => {
+  it.each([
     // The card shows a full URL next to a Copy button, so pasting the whole
     // link into the code field is the likely first attempt.
+    "https://movienight.example/groups/join/aB23cdEF",
+    // What the address bar holds after signing in through an invite.
+    "https://movienight.example/groups/join/aB23cdEF?justSignedIn=true",
+    "https://movienight.example/groups/join/aB23cdEF/?next=/tonight#top",
+  ])("accepts a pasted invite link, not just the bare code: %s", async (pasted) => {
     const api = stubApi({
       groups: [],
       post: {
@@ -247,7 +252,7 @@ describe("Groups page", () => {
     });
     renderGroups();
     fireEvent.change(await screen.findByLabelText(/invite code/i), {
-      target: { value: "https://movienight.example/groups/join/aB23cdEF" },
+      target: { value: pasted },
     });
     fireEvent.click(screen.getByRole("button", { name: /^join group$/i }));
 
@@ -440,5 +445,31 @@ describe("Groups page", () => {
 
     expect(await screen.findByRole("button", { name: /leave group/i })).toBeDefined();
     expect(api.calls.some((c) => c.url.endsWith("/leave"))).toBe(false);
+  });
+});
+
+describe("Groups page when a reload fails", () => {
+  it("keeps the groups already on screen after a create", async () => {
+    const api = stubApi({
+      groups: [SUNDAY],
+      post: { "/api/groups": { status: 200, body: { group: FILM_CLUB } } },
+    });
+    const answer = api.fetchStub.getMockImplementation()!;
+    let listReads = 0;
+    api.fetchStub.mockImplementation(async (input, init) => {
+      const isListRead = String(input) === "/api/groups" && init?.method === undefined;
+      if (isListRead && ++listReads > 1) {
+        return new Response(JSON.stringify({ error: "Failed to load groups" }), { status: 500 });
+      }
+      return answer(input, init);
+    });
+    renderGroups();
+    await screen.findByText("Sunday Nights");
+
+    fireEvent.change(screen.getByLabelText(/group name/i), { target: { value: "The Film Club" } });
+    fireEvent.click(screen.getByRole("button", { name: /^create group$/i }));
+
+    expect(await screen.findByText(/couldn't load your groups/i)).toBeDefined();
+    expect(screen.getByText("Sunday Nights")).toBeDefined();
   });
 });

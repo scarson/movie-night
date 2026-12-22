@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint .",
-    "test": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run --pass-with-no-tests",
+    "test": "NODE_OPTIONS=--disable-warning=ExperimentalWarning vitest run",
     "test:watch": "vitest",
     "preview": "opennextjs-cloudflare build && wrangler dev",
     "deploy": "opennextjs-cloudflare build && wrangler deploy",
@@ -16,6 +16,10 @@
     "preflight": "npx tsx scripts/preflight.ts",
     "//smoke": "Post-deploy. Defaults to the production origin; pass another to override, e.g. npm run smoke -- http://127.0.0.1:8787",
     "smoke": "npx tsx scripts/smoke.ts",
+    "//local:fixture": "Fills the LOCAL D1 with people, a group and a catalog, and prints signed-in cookies. Needs .dev.vars and a migrated local D1.",
+    "local:fixture": "npx tsx scripts/local-fixture.mts",
+    "//local:provider": "Offline stand-in for the Anthropic API. Set ANTHROPIC_BASE_URL=http://127.0.0.1:9911 in .dev.vars to use it. Proves nothing about match quality.",
+    "local:provider": "npx tsx scripts/local-provider.mts",
     "//migrate:local": "Targets a FRESH local D1. Against a database that already has 0001 applied, the first file fails on 'table users already exists' and the run stops there. Reset the local state first — see docs/deploy.md section 2.",
     "migrate:local": "for f in migrations/*.sql; do npx wrangler d1 execute movie-night-db --local --file=\"$f\" || exit 1; done"
   },
@@ -24,14 +28,14 @@
     "arctic": "^3.7.0",
     "jose": "^6.2.2",
     "nanoid": "^5.1.0",
-    "next": "^16.2.12",
+    "next": "^16.5.3",
     "react": "^19.2.5",
     "react-dom": "^19.2.5"
   },
   "devDependencies": {
-    "@cloudflare/workers-types": "^4.20260701.1",
+    "@cloudflare/workers-types": "^5.20261217.1",
     "@eslint/eslintrc": "^3.3.5",
-    "@opennextjs/cloudflare": "^1.18.0",
+    "@opennextjs/cloudflare": "^1.21.2",
     "@tailwindcss/postcss": "^4.2.2",
     "@testing-library/react": "^16.3.2",
     "@types/node": "^25.5.0",
@@ -39,14 +43,14 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.2.0",
     "eslint": "^9.39.4",
-    "eslint-config-next": "^16.2.4",
+    "eslint-config-next": "^16.5.3",
     "jsdom": "^29.0.2",
     "postcss": "^8.5.12",
     "tailwindcss": "^4.3.2",
     "tsx": "^4.21.0",
     "typescript": "^6.0.3",
-    "vite": "^8.1.4",
+    "vite": "^8.4.5",
     "vitest": "^4.1.5",
-    "wrangler": "4.105.0"
+    "wrangler": "4.176.2"
   }
 }

@@ -16,7 +16,8 @@ export type LogSink = (line: string) => void;
  * Field-name fragments that must never carry a value into a log line. This
  * catches the naming, not the content — a field called `message` can still
  * carry a token if a caller puts one there, so the rule in
- * docs/deploy.md §Observability still has to be followed by hand.
+ * docs/deploy.md §Observability still has to be followed by hand. Numbers are
+ * exempt: a count of tokens is not a token, and no credential here is numeric.
  */
 const REDACTED_NAME_FRAGMENTS = [
   "token",
@@ -46,7 +47,7 @@ export function logEvent(event: string, fields: LogFields = {}, sink: LogSink = 
   const line: Record<string, LogValue> = { event };
   for (const [name, value] of Object.entries(fields)) {
     if (value === undefined) continue;
-    line[name] = isRedactedName(name) ? REDACTED : value;
+    line[name] = isRedactedName(name) && typeof value !== "number" ? REDACTED : value;
   }
   sink(JSON.stringify(line));
 }

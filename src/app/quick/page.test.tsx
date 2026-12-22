@@ -19,6 +19,7 @@ const ALICE = { userId: "u1", email: "alice@example.com", name: "Alice Chen", av
 const BOB = { userId: "u2", name: "Bob Reyes", avatarUrl: null };
 
 interface StubOptions {
+  group?: { status: number; body: unknown };
   session?: { status: number; body: unknown };
   match?: { status: number; body: unknown };
 }
@@ -36,10 +37,11 @@ function stubApi(overrides: StubOptions = {}) {
       }
       if (url === "/api/auth/me") return new Response(JSON.stringify(ALICE), { status: 200 });
       if (url.startsWith("/api/groups/")) {
-        return new Response(
-          JSON.stringify({ group: { id: "g1", name: "Sunday Nights", members: [ALICE, BOB] } }),
-          { status: 200 }
-        );
+        const g = overrides.group ?? {
+          status: 200,
+          body: { group: { id: "g1", name: "Sunday Nights", members: [ALICE, BOB] } },
+        };
+        return new Response(JSON.stringify(g.body), { status: g.status });
       }
       if (url === "/api/movie-sessions") {
         const c = overrides.session ?? { status: 200, body: { sessionId: "s1" } };
@@ -422,5 +424,38 @@ describe("quick match", () => {
       </AuthProvider>
     );
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/"));
+  });
+
+  it("says so, and points home, for a group the visitor is not in", async () => {
+    search = "group=g1";
+    stubApi({ group: { status: 404, body: { error: "Group not found" } } });
+    render(
+      <AuthProvider>
+        <Quick />
+      </AuthProvider>
+    );
+
+    expect(await screen.findByRole("heading", { level: 1, name: /can't find that group/i })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /back to tonight/i }).getAttribute("href")).toBe("/tonight");
+    // Neither a match nor a reload can work, so neither is offered.
+    expect(screen.queryByRole("button", { name: /find our match/i })).toBeNull();
+    expect(screen.queryByText(/reload|still for the whole group/i)).toBeNull();
+  });
+
+  it("offers the hub, not a retry, when session creation says the group is gone", async () => {
+    search = "group=g1";
+    const calls = stubApi({
+      session: { status: 403, body: { error: "You're not a member of this group", kind: "left_group" } },
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderQuick();
+
+    fireEvent.click(screen.getByRole("button", { name: /find our match/i }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    await settleNarrative();
+
+    expect((await screen.findByRole("alert")).textContent).toContain("not a member");
+    expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
+    expect(screen.getByRole("link", { name: /back to tonight/i }).getAttribute("href")).toBe("/tonight");
   });
 });

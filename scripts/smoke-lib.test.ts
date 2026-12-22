@@ -5,8 +5,30 @@ import {
   cacheControlCheck,
   extractHashedAssetPath,
   landingCheck,
+  securityHeadersCheck,
   unauthenticatedApiCheck,
 } from "./smoke-lib";
+import nextConfig from "../next.config";
+
+describe("securityHeadersCheck", () => {
+  it("passes on exactly the headers next.config.ts sets", async () => {
+    const [{ headers }] = await nextConfig.headers!();
+    const served = new Headers(headers.map(({ key, value }) => [key, value]));
+
+    expect(securityHeadersCheck(served, "/").ok).toBe(true);
+  });
+
+  it("names every header that is missing", async () => {
+    const [{ headers }] = await nextConfig.headers!();
+    for (const { key } of headers) {
+      const served = new Headers(headers.filter((h) => h.key !== key).map((h) => [h.key, h.value]));
+      const result = securityHeadersCheck(served, "/");
+
+      expect(result.ok).toBe(false);
+      expect(result.detail).toContain(key);
+    }
+  });
+});
 
 describe("extractHashedAssetPath", () => {
   it("finds a chunk in a script tag", () => {

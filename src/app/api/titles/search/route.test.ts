@@ -1,5 +1,5 @@
-// ABOUTME: Tests for GET /api/titles/search — auth gating, wildcard sanitization,
-// ABOUTME: local-catalog-first search, and the <3-local-hits TMDB merge fallback.
+// ABOUTME: Tests for GET /api/titles/search — auth gating, literal title matching and ranking,
+// ABOUTME: and the TMDB merge for searches the local catalog may not answer.
 
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
@@ -33,13 +33,19 @@ function seedUser(db: D1Database, id: string) {
     .run();
 }
 
-function seedTitle(db: D1Database, tmdbId: number, title: string, popularity = 50) {
+function seedTitle(
+  db: D1Database,
+  tmdbId: number,
+  title: string,
+  popularity = 50,
+  contentType: "movie" | "tv" = "movie"
+) {
   return db
     .prepare(
       `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, poster_path, popularity, created_at)
-       VALUES (?, 'movie', ?, 2020, '["Drama"]', 'Synopsis.', '/p.jpg', ?, '2026-01-01T00:00:00.000Z')`
+       VALUES (?, ?, ?, 2020, '["Drama"]', 'Synopsis.', '/p.jpg', ?, '2026-01-01T00:00:00.000Z')`
     )
-    .bind(tmdbId, title, popularity)
+    .bind(tmdbId, contentType, title, popularity)
     .run();
 }
 
@@ -83,6 +89,16 @@ function tmdbSearchResponse(entries: Array<{ id: number; title: string }>) {
   };
 }
 
+/** A fetch stub answering every TMDB search with the given entries. */
+function stubTmdbSearch(entries: Array<{ id: number; title: string }>) {
+  const fetchStub = vi.fn(
+    async (_input: RequestInfo | URL) =>
+      new Response(JSON.stringify(tmdbSearchResponse(entries)), { status: 200 })
+  );
+  vi.stubGlobal("fetch", fetchStub);
+  return fetchStub;
+}
+
 describe("GET /api/titles/search", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -114,31 +130,54 @@ describe("GET /api/titles/search", () => {
     expect(fetchStub).not.toHaveBeenCalled();
   });
 
-  it("strips SQL LIKE wildcards — a wildcard-only query cannot dump the catalog", async () => {
+  it("treats % and _ as characters to find, so a wildcard-only query cannot dump the catalog", async () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     await seedUser(db, "u1");
     await seedTitle(db, 1, "Alien");
     await seedTitle(db, 2, "Blade Runner");
-    vi.stubGlobal("fetch", vi.fn());
+    await seedTitle(db, 3, "100% Wolf");
+    stubTmdbSearch([]);
 
-    // "%%" and "%a%" reduce to "" / "a" after stripping — both under the 2-char floor.
     expect(await (await search("%%")).json()).toEqual({ results: [] });
-    expect(await (await search("%a%")).json()).toEqual({ results: [] });
+    expect(await (await search("__")).json()).toEqual({ results: [] });
+    const body = await (await search("100% w")).json<{ results: Array<{ tmdbId: number }> }>();
+    expect(body.results.map((r) => r.tmdbId)).toEqual([3]);
   });
 
-  it("strips underscores so they don't act as single-char wildcards", async () => {
+  it("finds a title longer than D1's 50-byte LIKE pattern limit", async () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     await seedUser(db, "u1");
-    await seedTitle(db, 1, "Axb Movie", 90);
-    await seedTitle(db, 2, "The ab chronicles", 80);
-    await seedTitle(db, 3, "The ab saga", 70);
-    vi.stubGlobal("fetch", vi.fn());
+    await seedTitle(db, 120, "The Lord of the Rings: The Fellowship of the Ring");
+    await seedTitle(db, 129, "千と千尋の神隠しと長い長い題名の映画です");
+    stubTmdbSearch([]);
 
-    const body = await (await search("a_b")).json<{ results: Array<{ tmdbId: number }> }>();
-    // "a_b" → "ab": matches the literal-"ab" titles, NOT "Axb" via wildcard.
-    expect(body.results.map((r) => r.tmdbId)).toEqual([2, 3]);
+    for (const [query, tmdbId] of [
+      ["the lord of the rings: the fellowship of the ring", 120],
+      ["千と千尋の神隠しと長い長い題名の映画です", 129],
+    ] as const) {
+      const response = await search(query);
+      expect(response.status).toBe(200);
+      const body = await response.json<{ results: Array<{ tmdbId: number }> }>();
+      expect(body.results.map((r) => r.tmdbId)).toEqual([tmdbId]);
+    }
+  });
+
+  it("ranks an exact title first, then prefixes, then popularity", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1");
+    for (let i = 1; i <= 10; i++) await seedTitle(db, i, `Brother Bear ${i}`, 100 + i);
+    await seedTitle(db, 20, "Hercules", 60);
+    await seedTitle(db, 21, "Hereditary", 70);
+    await seedTitle(db, 22, "Her", 5);
+    const fetchStub = stubTmdbSearch([]);
+
+    const body = await (await search("her")).json<{ results: Array<{ tmdbId: number }> }>();
+
+    expect(body.results.map((r) => r.tmdbId)).toEqual([22, 21, 20, 10, 9, 8, 7, 6, 5, 4]);
+    expect(fetchStub).not.toHaveBeenCalled();
   });
 
   it("matches the local catalog case-insensitively, ordered by popularity, capped at 10", async () => {
@@ -148,14 +187,31 @@ describe("GET /api/titles/search", () => {
     for (let i = 1; i <= 12; i++) {
       await seedTitle(db, i, `ALIEN Part ${i}`, 100 - i);
     }
-    vi.stubGlobal("fetch", vi.fn());
+    stubTmdbSearch([]);
 
     const body = await (await search("alien")).json<{ results: Array<{ tmdbId: number }> }>();
     expect(body.results).toHaveLength(10);
     expect(body.results[0]).toEqual({ tmdbId: 1, title: "ALIEN Part 1", year: 2020, posterPath: "/p.jpg" });
   });
 
-  it("does not call TMDB when 3+ local hits exist", async () => {
+  it("asks TMDB when no local hit is the exact title, and puts TMDB's exact match first", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1");
+    // A full page of substring hits, so an appended match would be cut off.
+    for (let i = 1; i <= 12; i++) await seedTitle(db, i, `Split ${i}`, 100 - i);
+    const fetchStub = stubTmdbSearch([
+      { id: 500, title: "It Follows" },
+      { id: 346364, title: "It" },
+    ]);
+
+    const body = await (await search("it")).json<{ results: Array<{ tmdbId: number }> }>();
+
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    expect(body.results.map((r) => r.tmdbId)).toEqual([346364, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  });
+
+  it("does not call TMDB when 3+ local hits include the exact title", async () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     await seedUser(db, "u1");
@@ -215,6 +271,23 @@ describe("GET /api/titles/search", () => {
     expect(String(errorSpy.mock.calls[0][1])).toContain("500");
     errorSpy.mockRestore();
   });
+  it.each([
+    ["briefly when the catalog already has a list to show", 3, 1_000],
+    ["for the full deadline when it does not", 2, 4_000],
+  ])("waits on TMDB %s", async (_case, localHits, expected) => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1");
+    for (let i = 1; i <= localHits; i++) await seedTitle(db, i, `Alien ${i}`);
+    stubTmdbSearch([{ id: 348, title: "Alien" }]);
+    const deadline = vi.spyOn(AbortSignal, "timeout");
+
+    await search("alien");
+
+    expect(deadline.mock.calls).toEqual([[expected]]);
+    deadline.mockRestore();
+  });
+
   describe("per-user TMDB fallback rate limit", () => {
     function seedFallbacks(db: D1Database, key: string, count: number, at: string) {
       const rows = [];
@@ -468,5 +541,32 @@ describe("GET /api/titles/search?popular=1 (quick picks)", () => {
     vi.stubGlobal("fetch", vi.fn());
 
     expect(await (await lookup("popular=1")).json()).toEqual({ results: [] });
+  });
+});
+
+describe("GET /api/titles/search with TV rows in the catalog", () => {
+  // titles is keyed by (tmdb_id, content_type), so one id can name a film and a
+  // show. The pickers hand back bare tmdb ids that everything downstream reads
+  // as films.
+  async function seedCatalog() {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1");
+    await seedTitle(db, 1, "Fargo", 10);
+    await seedTitle(db, 1, "Fargo: Show With The Film's Id", 98, "tv");
+    await seedTitle(db, 2, "Fargo: Show", 99, "tv");
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["q=fargo", "ids=1,2", "popular=1"])("returns only the film for ?%s", async (queryString) => {
+    await seedCatalog();
+    stubTmdbSearch([]);
+
+    const body = await (await lookup(queryString)).json<{ results: Array<{ title: string }> }>();
+
+    expect(body.results.map((r) => r.title)).toEqual(["Fargo"]);
   });
 });

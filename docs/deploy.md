@@ -59,6 +59,13 @@ the command for each. Trust it over this list. Add prose here to explain *why* a
 migration matters; the preflight covers a new file the moment it lands in
 `migrations/`, with nothing to remember to update.
 
+**Do not use `wrangler d1 migrations apply` on this database.** It finds
+`migrations/` by default, but it reads what has been applied from a
+`d1_migrations` table
+([D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/))
+that `d1 execute` never writes to, so it takes every file here for pending and
+stops at `0001` on `table users already exists`. The preflight is what knows.
+
 Measured against the remote database on 2026-08-01, the preflight reports `0002`,
 `0003` and `0004` unapplied and `titles` empty — which agrees with the checkboxes
 below.
@@ -96,11 +103,20 @@ npx wrangler d1 execute movie-night-db --remote --file=migrations/0004_recommend
 ```
 
 `0004` is index-only and every statement is `IF [NOT] EXISTS`, so re-applying it
-is a no-op. Its two `DROP INDEX`es are irreversible; to roll them back:
+is a no-op until `0005` has been applied. After that it drops the index `0005`
+creates, so apply `0005` again. Its two `DROP INDEX`es are irreversible; to roll them back:
 
 ```sql
 CREATE INDEX idx_recommendations_session ON recommendations(session_id);
 CREATE INDEX idx_movie_sessions_group ON movie_sessions(group_id);
+```
+
+- [ ] `0005_solo_group_cascade_index.sql` — index-only and re-appliable. Account
+      deletion removes the user's solo group, which cascades into
+      `movie_sessions`; without this index that delete scans the whole table.
+
+```bash
+npx wrangler d1 execute movie-night-db --remote --file=migrations/0005_solo_group_cascade_index.sql
 ```
 
 ### The local database
@@ -288,7 +304,8 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
   the conversational write-up carry both, so never log a response body.
   `logEvent` replaces the value of any field whose *name* contains `token`,
   `secret`, `password`, `credential`, `api_key`, `apikey`, `authorization`,
-  `cookie`, `jwt` or `email` with `[redacted]`. That catches naming, not
+  `cookie`, `jwt` or `email` with `[redacted]`, unless the value is a number
+  (`tokens_in` is a count, not a credential). That catches naming, not
   content: a field called `message` will still print whatever you put in it.
 - **Pass `console.error` as the third argument** for operator-actionable
   conditions; Workers Logs records the level.
@@ -298,12 +315,17 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
 
 | Event | Emitted by | Fields | What its presence proves |
 |---|---|---|---|
-| `matching_call` | `src/lib/matching.ts` | `group_id`, `session_id`, `round`, `member_count`, `candidate_count`, `model`, `prompt_version`, `latency_ms`, `tokens_in`, `tokens_out`, `response_valid`, `dropped_ids` | One completed Anthropic call. This is the line that costs money — count it to reconcile spend. |
+| `matching_call` | `src/lib/matching.ts` | `group_id`, `session_id`, `round`, `member_count`, `candidate_count`, `model`, `prompt_version`, `latency_ms`, `tokens_in`, `tokens_out`, `stop_reason`, `response_valid`, `failure` (`malformed` or `thin_results`, omitted when valid), `dropped_ids` | One completed Anthropic call. This is the line that costs money — count it to reconcile spend. |
+| `provider_call_failed` | `src/lib/matching.ts` | `group_id`, `session_id`, `round`, `model`, `prompt_version`, `latency_ms`, `failure` | An Anthropic call that returned no reply. `failure` is `timeout`, `rate_limited`, `overloaded`, `provider_auth` or `unexpected`; the last is followed by the route's own error line. A timeout may still have been billed. |
 | `provider_auth_failed` | `src/lib/matching.ts` | `status` | A 401/403 from Anthropic. Its **absence** is positive evidence that no outbound provider call was made — the technique `dev/reports/2026-08-01-e2e-smoke-verification.md` used to prove the cost kill-switch closes before the network. |
 | `removed_ids_filtered` | `src/app/api/movie-sessions/[id]/match/route.ts` | `session_id`, `submitted`, `accepted` | A client sent ids this session never recommended. |
 | `round_persist_failed` | same route | `session_id`, `round`, `tmdb_ids`, `prompt_version`, `message` | A round was paid for and not stored. Enough to re-run it, no more. |
 | `corrupt_ai_response` | `src/app/api/movie-sessions/[id]/route.ts` | `session_id`, `round` | A stored round failed validation and the page degraded instead of crashing. |
-| `scrub_unparseable_round`, `scrub_name_shared_with_member` | `src/lib/account.ts` | `recommendationId` | Account deletion scrubbing decisions. |
+| `scrub_unparseable_round`, `scrub_name_shared_with_member` | `src/lib/account.ts` | `recommendation_id` | Account deletion scrubbing decisions. |
+| `auth_failed` | `src/app/api/auth/google/callback/route.ts` | `stage`, and where known `message`, `status` (Google's), `google_error` | A sign-in did not finish. `stage` is the same code the landing page's `?error=` carries. A cancelled sign-in is not logged. |
+| `logout_failed` | `src/app/api/auth/logout/route.ts` | `message` | D1 failed during a sign-out: the browser's cookies were cleared, the stored session may still be live. |
+| `profile_titles_unavailable` | `src/app/api/user/profile/route.ts` | `skipped`, `statuses` (distinct TMDB statuses), `message` (first failure with no status) | A profile save answered 200 but dropped titles it could not fetch. `401` in `statuses` means the TMDB token. |
+| `scrub_after_deletion_failed` | `src/lib/account.ts` | `error`, `session_count` | An account was deleted, but the last pass over its shared evenings failed. A round stored in the moment of the deletion may still name the person. |
 | `cron_started` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time` | The schedule fired. With no following `cron_refresh` or `cron_failed`, the run died mid-flight — that is the only way to tell it apart from a trigger that was never registered. |
 | `cron_refresh` | `src/lib/cron-handler.ts` | `refreshed`, `fetch_errors`, `write_errors`, `failed_tmdb_ids` (up to 10, omitted when clean) | The weekly run completed. The named ids separate "these titles are gone upstream" from "TMDB is down". |
 | `cron_failed` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time`, `message` | The run threw and was rethrown, so Cloudflare's cron metrics record it as failed. |
@@ -314,32 +336,12 @@ Watch them live:
 npx wrangler tail --format json | grep -E 'matching_call|cron_|provider_auth_failed'
 ```
 
-### Converted, and not yet converted
+### Not yet structured
 
-`logEvent` is used by `src/lib/cron-handler.ts` (`cron_started`, `cron_refresh`,
-`cron_failed`) and reached from `worker.ts`. **Every other event above still
-builds its line with `JSON.stringify` by hand.** They already follow the shape,
-so nothing is broken — but they do not get the redaction guard or the field-type
-restriction. A follow-up should convert exactly these call sites:
+Every event above goes through `logEvent`.
 
-| File | Line | Event |
-|---|---|---|
-| `src/lib/matching.ts` | ~538 | `provider_auth_failed` |
-| `src/lib/matching.ts` | ~616 | `matching_call` |
-| `src/app/api/movie-sessions/[id]/match/route.ts` | ~149 | `removed_ids_filtered` |
-| `src/app/api/movie-sessions/[id]/match/route.ts` | ~216 | `round_persist_failed` |
-| `src/app/api/movie-sessions/[id]/route.ts` | ~49 | `corrupt_ai_response` |
-| `src/lib/account.ts` | 65, 90 | `scrub_*` (also: rename `recommendationId` to `recommendation_id` for consistency) |
-
-Auth failures are the one gap worth naming. Every route's `catch` currently ends
-in an unstructured `console.error("GET /api/…:", err)`, and
-`src/app/api/auth/google/callback/route.ts` logs its three failure branches
-(`exchangeErr`, `tokenErr`, D1) the same way. A failed sign-in in production is
-therefore a prose line with no event name to filter on. Converting those to
-`logEvent("auth_failed", { stage, user_id })` — **stage and user id only, never
-the email, the OAuth code, or the id token** — is the highest-value remaining
-conversion. It was left undone here because those files were owned by other
-work in flight.
+Every other route's `catch` still ends in an unstructured
+`console.error("GET /api/…:", err)`: a prose line with no event name to filter on.
 
 ## Post-deploy verification
 
@@ -352,15 +354,18 @@ npm run smoke                              # defaults to https://movienight.scar
 npm run smoke -- http://127.0.0.1:8787     # or any other origin
 ```
 
-It checks three things and exits non-zero on any failure:
+It checks four things and exits non-zero on any failure:
 
 1. **`GET /` returns 200 and HTML.** A 500 here means watch `npx wrangler tail`
    and reload.
-2. **`GET /api/auth/me` with no cookie returns `401 {"error":"Unauthorized"}`.**
+2. **`GET /` carries the four security headers `next.config.ts` sets.** Missing
+   ones mean `worker.ts` has stopped handing requests to OpenNext's generated
+   worker, whose routing step is what adds them.
+3. **`GET /api/auth/me` with no cookie returns `401 {"error":"Unauthorized"}`.**
    A 200 means the gate is open — do not share the URL. A 500 is what a schema
    behind the code looks like from outside, because `authenticateRequest` runs
    ahead of each route's own error handling; run the preflight.
-3. **A content-hashed `/_next/static/*` asset, discovered from the HTML the site
+4. **A content-hashed `/_next/static/*` asset, discovered from the HTML the site
    just served, carries `Cache-Control: … immutable`.** Record the value it
    prints. `public/_headers` sets this, and the `max-age=0, must-revalidate` it
    corrects has only ever been observed under `wrangler dev` — if production was
@@ -370,7 +375,10 @@ It checks three things and exits non-zero on any failure:
 Then, by hand:
 
 1. **`/` in a browser, signed out.** The landing page renders; the console is
-   clean.
+   clean. Its response headers include `content-security-policy: frame-ancestors
+   'none'`. If that is missing, so are the other headers in `next.config.ts`:
+   OpenNext applies them in the routing step `worker.ts` has to go through, and
+   no unit test can see that.
 2. **The cron trigger is live.** Cloudflare dashboard → the Worker → Triggers
    shows `0 9 * * 1`. Trigger changes take up to 15 minutes to propagate. There
    is no way to force a scheduled run in production; the first real evidence is
@@ -412,6 +420,3 @@ Then, by hand:
   app is the right place to do it — especially the results page, whose meaning
   depends on reading order. It needs a signed-in session, which is why it is
   still open while the rest of the AA queue is closed.
-- **400% zoom (1.4.10 Reflow) is untested**, as is a full sweep of the taste-map
-  person colors across every surface they land on. Neither needs credentials —
-  see `docs/accessibility.md` §Not yet verified.

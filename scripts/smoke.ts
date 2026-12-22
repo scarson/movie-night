@@ -1,7 +1,13 @@
 // ABOUTME: Post-deploy smoke check — fetches the deployed origin and verifies the landing
-// ABOUTME: page, the unauthenticated API refusal, and immutable caching of hashed assets.
+// ABOUTME: page, security headers, unauthenticated refusal and immutable hashed assets.
 import { formatCheck, type CheckResult } from "./preflight-lib";
-import { cacheControlCheck, extractHashedAssetPath, landingCheck, unauthenticatedApiCheck } from "./smoke-lib";
+import {
+  cacheControlCheck,
+  extractHashedAssetPath,
+  landingCheck,
+  securityHeadersCheck,
+  unauthenticatedApiCheck,
+} from "./smoke-lib";
 
 const DEFAULT_ORIGIN = "https://movienight.scarson.io";
 
@@ -20,6 +26,7 @@ async function main(): Promise<void> {
     const landing = await fetch(`${origin}/`, { redirect: "follow" });
     html = await landing.text();
     results.push(landingCheck(landing.status, html));
+    results.push(securityHeadersCheck(landing.headers, "/"));
   } catch (err) {
     results.push({
       name: "landing page renders",

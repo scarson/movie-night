@@ -3,6 +3,13 @@
 
 const TMDB_BASE_URL = "https://api.themoviedb.org/3";
 
+/**
+ * How long one request may take, body included. The weekly refresh fetches 200
+ * titles one after another inside a cron invocation's 15 minutes, so this is
+ * short enough that a run where every request hangs still finishes and logs.
+ */
+export const TMDB_TIMEOUT_MS = 4_000;
+
 export class TmdbError extends Error {
   readonly status: number;
 
@@ -201,25 +208,36 @@ async function tmdbGet<T>(
   path: string,
   params: Record<string, string | number | boolean>,
   token: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = TMDB_TIMEOUT_MS
 ): Promise<T> {
   const url = new URL(`${TMDB_BASE_URL}${path}`);
   for (const [key, value] of Object.entries(params)) {
     url.searchParams.set(key, String(value));
   }
 
-  const response = await fetchImpl(url.toString(), {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      accept: "application/json",
-    },
-  });
+  const signal = AbortSignal.timeout(timeoutMs);
+  try {
+    const response = await fetchImpl(url.toString(), {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        accept: "application/json",
+      },
+      signal,
+    });
 
-  if (!response.ok) {
-    throw new TmdbError(`TMDB request failed: ${response.status} ${path}`, response.status);
+    if (!response.ok) {
+      throw new TmdbError(`TMDB request failed: ${response.status} ${path}`, response.status);
+    }
+
+    return (await response.json()) as T;
+  } catch (err) {
+    // A plain Error, not a TmdbError: no status came back for a caller to act on.
+    if (signal.aborted) {
+      throw new Error(`TMDB request timed out after ${timeoutMs}ms: ${path}`, { cause: err });
+    }
+    throw err;
   }
-
-  return (await response.json()) as T;
 }
 
 export async function fetchGenreMap(token: string, fetchImpl: typeof fetch = fetch): Promise<GenreMap> {
@@ -258,7 +276,8 @@ export async function fetchMovieDetail(
 export async function searchMovies(
   query: string,
   token: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = TMDB_TIMEOUT_MS
 ): Promise<TmdbSearchResponse> {
-  return tmdbGet<TmdbSearchResponse>("/search/movie", { query }, token, fetchImpl);
+  return tmdbGet<TmdbSearchResponse>("/search/movie", { query }, token, fetchImpl, timeoutMs);
 }

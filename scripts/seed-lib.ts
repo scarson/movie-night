@@ -1,6 +1,39 @@
-// ABOUTME: Pure helpers for the TMDB seed script — SQL statement construction and
-// ABOUTME: .dev.vars parsing — split out from scripts/seed.ts so they're unit-testable.
+// ABOUTME: Pure helpers for the TMDB seed script — argument handling, SQL statement construction
+// ABOUTME: and .dev.vars parsing — split out from scripts/seed.ts so they're unit-testable.
 import type { StreamingInfo } from "../src/lib/tmdb";
+import { DATABASE_NAME, type Target } from "./preflight-lib";
+
+const DEFAULT_PAGES = 50;
+
+export interface SeedArgs {
+  pages: number;
+  /** Which database to apply the SQL to, or null to only write the file. */
+  target: Target | null;
+}
+
+export function parseSeedArgs(argv: string[]): SeedArgs {
+  let pages = DEFAULT_PAGES;
+  const pagesFlag = argv.indexOf("--pages");
+  if (pagesFlag !== -1) {
+    const parsed = Number.parseInt(argv[pagesFlag + 1] ?? "", 10);
+    if (Number.isFinite(parsed) && parsed > 0) pages = parsed;
+  }
+
+  const local = argv.includes("--local");
+  const remote = argv.includes("--remote");
+  if (local && remote) throw new Error("--local and --remote are mutually exclusive");
+
+  return { pages, target: local ? "local" : remote ? "remote" : null };
+}
+
+/**
+ * The npx arguments that apply scripts/seed.sql. The target is always spelled
+ * out: wrangler runs an unflagged `d1 execute` against the local database and
+ * exits 0, which reads as a successful production seed.
+ */
+export function wranglerSeedArgs(target: Target): string[] {
+  return ["wrangler", "d1", "execute", DATABASE_NAME, `--${target}`, "--file=scripts/seed.sql"];
+}
 
 export interface SeedTitle {
   tmdbId: number;
@@ -16,6 +49,9 @@ export interface SeedTitle {
   keywords: string[];
   streaming: StreamingInfo;
 }
+
+/** A title whose detail fetch failed: only the fields the discover page carries. */
+export type UnenrichedTitle = Omit<SeedTitle, "topCast" | "keywords" | "streaming">;
 
 /** Escapes a string for use as a single-quoted SQL literal (doubles embedded `'`). */
 export function sqlQuote(value: string): string {
@@ -60,20 +96,45 @@ const TITLES_COLUMNS = [
   "updated_at",
 ] as const;
 
+/** Columns every seed run knows, whether or not the title's detail fetch succeeded. */
+const BASE_UPDATE_COLUMNS = [
+  "title",
+  "year",
+  "genres",
+  "synopsis",
+  "poster_path",
+  "vote_count",
+  "vote_average",
+  "popularity",
+  "updated_at",
+];
+
+/** Columns only a successful detail fetch can fill, with the stamps that say one happened. */
+const ENRICHMENT_UPDATE_COLUMNS = [
+  "top_cast",
+  "keywords",
+  "streaming",
+  "last_refreshed_at",
+  "last_refresh_attempt_at",
+];
+
 /**
- * Builds an `INSERT OR REPLACE INTO titles (...) VALUES (...)` statement for one
- * title row. All string/JSON values are SQL-escaped via sqlQuote; all numeric
- * values are coerced through Number()/Math.trunc so a malformed upstream field
- * can never inject raw SQL. `seasons` is always NULL — this seed script only
- * indexes movies. `now` is injected so the function stays pure and testable.
+ * Builds an upsert into `titles` for one title row. All string/JSON values are
+ * SQL-escaped via sqlQuote; all numeric values are coerced through
+ * Number()/Math.trunc so a malformed upstream field can never inject raw SQL.
+ * `seasons` is always NULL — this seed script only indexes movies. `now` is
+ * injected so the function stays pure and testable.
  *
- * `last_refresh_attempt_at` carries `now` alongside `last_refreshed_at`: the
- * seed reached TMDB for this row, which is an attempt and a success both.
- * INSERT OR REPLACE rebuilds the row from these columns alone, so omitting it
- * would reset the attempt stamp the weekly refresh selects candidates on and
- * make the whole re-seeded catalog look due again the moment it was written.
+ * An enriched title carries `now` in both refresh stamps, which keeps a freshly
+ * seeded catalog out of the next weekly refresh. An unenriched one is inserted
+ * with both stamps NULL, so that refresh takes it first, and leaves an existing
+ * row's enrichment and stamps as they are. `created_at` is only ever inserted.
  */
-export function titleToInsertStatement(title: SeedTitle, now: string): string {
+export function titleToInsertStatement(title: SeedTitle | UnenrichedTitle, now: string): string {
+  const enriched = "streaming" in title;
+  const { topCast, keywords, streaming } = enriched ? title : { topCast: [], keywords: [], streaming: {} };
+  const refreshStamp = enriched ? sqlQuote(now) : "NULL";
+  const updates = [...BASE_UPDATE_COLUMNS, ...(enriched ? ENRICHMENT_UPDATE_COLUMNS : [])];
   const values = [
     sqlInt(title.tmdbId),
     sqlQuote("movie"),
@@ -85,16 +146,19 @@ export function titleToInsertStatement(title: SeedTitle, now: string): string {
     sqlInt(title.voteCount),
     sqlFloat(title.voteAverage),
     sqlFloat(title.popularity),
-    sqlQuote(JSON.stringify(title.topCast)),
-    sqlQuote(JSON.stringify(title.keywords)),
-    sqlQuote(JSON.stringify(title.streaming)),
+    sqlQuote(JSON.stringify(topCast)),
+    sqlQuote(JSON.stringify(keywords)),
+    sqlQuote(JSON.stringify(streaming)),
     "NULL",
-    sqlQuote(now),
-    sqlQuote(now),
+    refreshStamp,
+    refreshStamp,
     sqlQuote(now),
     sqlQuote(now),
   ];
-  return `INSERT OR REPLACE INTO titles (${TITLES_COLUMNS.join(", ")}) VALUES (${values.join(", ")});`;
+  return (
+    `INSERT INTO titles (${TITLES_COLUMNS.join(", ")}) VALUES (${values.join(", ")}) ` +
+    `ON CONFLICT(tmdb_id, content_type) DO UPDATE SET ${updates.map((column) => `${column} = excluded.${column}`).join(", ")};`
+  );
 }
 
 /**

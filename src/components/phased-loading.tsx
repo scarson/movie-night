@@ -30,6 +30,13 @@ export function PhasedLoading({
   const doneRef = useRef(done);
   const onCompleteRef = useRef(onComplete);
   const completedRef = useRef(false);
+  const regionRef = useRef<HTMLDivElement>(null);
+
+  // The control that started the wait unmounts as this mounts, which would
+  // leave focus on <body>.
+  useEffect(() => {
+    regionRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     doneRef.current = done;
@@ -60,7 +67,7 @@ export function PhasedLoading({
   }, [narrativeLanded, done]);
 
   return (
-    <div aria-live="polite" className="py-3xl text-center">
+    <div ref={regionRef} tabIndex={-1} aria-live="polite" className="py-3xl text-center">
       <p
         key={index}
         className="animate-rise-fade font-display text-xl italic text-cream"

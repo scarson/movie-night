@@ -6,6 +6,8 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
+import { GroupMissing } from "@/components/group-missing";
 import { MemberAvatars } from "@/components/group-picker";
 import { PhasedLoading } from "@/components/phased-loading";
 import { ProgressSteps } from "@/components/progress-steps";
@@ -28,7 +30,7 @@ import { primaryButtonClasses, secondaryButtonClasses } from "@/components/contr
 const EMPTY_MEMBERS: Member[] = [];
 
 function Ritual() {
-  const { user, loading } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
   const groupId = useSearchParams().get("group");
 
@@ -36,11 +38,13 @@ function Ritual() {
   const [quickPicks, setQuickPicks] = useState<TitleRef[]>([]);
   const [members, setMembers] = useState<Member[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [groupMissing, setGroupMissing] = useState(false);
 
   const [step, setStep] = useState(0);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState<string | null>(null);
+  const lateEditRef = useRef<ProfileDraft | null>(null);
 
   const [moodVibes, setMoodVibes] = useState<string[]>([]);
   const [moodText, setMoodText] = useState("");
@@ -56,10 +60,6 @@ function Ritual() {
     null
   );
   const errorHeadingRef = useRef<HTMLHeadingElement | null>(null);
-
-  useEffect(() => {
-    if (!loading && !user) router.replace("/");
-  }, [loading, user, router]);
 
   // The CTA the user was on unmounts with the error screen; without this the
   // focus ring falls off onto <body>.
@@ -80,7 +80,7 @@ function Ritual() {
       const [profile, picks, loadedGroup] = await Promise.all([
         fetchProfileDraft(),
         fetchQuickPicks(),
-        groupId === null ? Promise.resolve({ name: "", members: EMPTY_MEMBERS }) : fetchGroup(groupId),
+        groupId === null ? null : fetchGroup(groupId),
       ]);
       if (cancelled) return;
       // An empty editor over a failed load would let "Continue" PUT the saved
@@ -89,20 +89,25 @@ function Ritual() {
         setLoadError("We couldn't load your profile. Reload to try again.");
         return;
       }
-      if (loadedGroup === null) {
+      if (loadedGroup?.status === "missing") {
+        setGroupMissing(true);
+        return;
+      }
+      if (loadedGroup?.status === "error") {
         setLoadError("We couldn't load that group. Reload to try again.");
         return;
       }
       setDraft(profile);
       setQuickPicks(picks);
-      setMembers(loadedGroup.members);
+      setMembers(loadedGroup === null ? EMPTY_MEMBERS : loadedGroup.group.members);
     })();
     return () => {
       cancelled = true;
     };
   }, [user, groupId]);
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
+  if (groupMissing) return <GroupMissing />;
 
   if (loadError !== null) {
     return (
@@ -135,8 +140,17 @@ function Ritual() {
       setSaving(true);
       setSaveError(null);
       setSkipped(null);
-      const { error, notice } = await saveProfile(draft);
+      // The editor stays live while a save runs, and the match reads the stored
+      // profile, so an edit that arrives meanwhile is saved before moving on.
+      lateEditRef.current = null;
+      let result = await saveProfile(draft);
+      while (result.error === null && lateEditRef.current !== null) {
+        const lateEdit = lateEditRef.current;
+        lateEditRef.current = null;
+        result = await saveProfile(lateEdit);
+      }
       setSaving(false);
+      const { error, notice } = result;
       if (error !== null) {
         setSaveError(error);
         return;
@@ -172,9 +186,7 @@ function Ritual() {
     });
     if (created.sessionId === null) {
       setMatchDone(true);
-      // A session that never got created carries no matching-error kind, so it
-      // takes the default framing: a plain, retryable failure.
-      setMatchError({ message: created.error ?? "Something went wrong.", kind: null });
+      setMatchError({ message: created.error ?? "Something went wrong.", kind: created.kind });
       return;
     }
     setSessionId(created.sessionId);
@@ -231,6 +243,11 @@ function Ritual() {
               Edit your dealbreakers
             </Link>
           )}
+          {matchError.kind === "left_group" && (
+            <Link href="/tonight" className={primaryButtonClasses}>
+              Back to tonight
+            </Link>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -257,6 +274,16 @@ function Ritual() {
     <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[680px] px-md pb-4xl pt-2xl">
       <ProgressSteps steps={steps} current={step} onStepSelect={setStep} />
 
+      {/* Mounted whether or not it has anything to say: a polite region added to
+          the page at the same moment as its text is announced inconsistently.
+          Above the step, because the save it reports on is what opened the step. */}
+      <p
+        aria-live="polite"
+        className={`max-w-[62ch] text-sm text-amber ${skipped === null ? "" : "mt-lg"}`}
+      >
+        {skipped ?? ""}
+      </p>
+
       <div className="mt-2xl">
         {step === 0 && (
           <>
@@ -272,7 +299,14 @@ function Ritual() {
               future match reads from it.
             </p>
             <div className="mt-2xl">
-              <ProfileEditor value={draft} onChange={setDraft} quickPicks={quickPicks} />
+              <ProfileEditor
+                value={draft}
+                onChange={(next) => {
+                  setDraft(next);
+                  lateEditRef.current = next;
+                }}
+                quickPicks={quickPicks}
+              />
             </div>
           </>
         )}
@@ -337,15 +371,6 @@ function Ritual() {
           </>
         )}
       </div>
-
-      {/* Mounted whether or not it has anything to say: a polite region added to
-          the page at the same moment as its text is announced inconsistently. */}
-      <p
-        aria-live="polite"
-        className={`max-w-[62ch] text-sm text-amber ${skipped === null ? "" : "mt-lg"}`}
-      >
-        {skipped ?? ""}
-      </p>
 
       {saveError !== null && (
         <p role="alert" className="mt-lg text-sm text-ember">

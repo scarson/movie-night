@@ -126,6 +126,20 @@ describe("joinGroup", () => {
     expect(memberRows).toHaveLength(1);
   });
 
+  it("leaves an existing member's row as it was, so their place in the group holds", async () => {
+    // Members are listed by joined_at: a rewritten row would move the creator to
+    // the end of their own group for following their own invite.
+    const db = createFakeD1(loadMigration());
+    await seedUser(db, "u1", "Sam");
+    await seedGroup(db, "grp1", "Movie Nighters", "ABCD2345");
+    await seedGroupMember(db, "gm1", "grp1", "u1");
+
+    await joinGroup(db, "u1", "ABCD2345");
+
+    const { results } = await db.prepare("SELECT * FROM group_members").all();
+    expect(results).toEqual([{ id: "gm1", group_id: "grp1", user_id: "u1", joined_at: NOW }]);
+  });
+
   it("returns null for an unknown code", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");

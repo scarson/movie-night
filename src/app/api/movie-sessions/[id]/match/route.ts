@@ -8,11 +8,14 @@ import {
   runMatching,
   selectCandidates,
   MatchingError,
+  MIN_SURVIVING_RECOMMENDATIONS,
   PROMPT_VERSION,
   type MatchingErrorKind,
 } from "@/lib/matching";
 import { isGroupMember } from "@/lib/groups";
-import { RATE_LIMITS, withinRateLimit, recordRateLimitHit } from "@/lib/rate-limit";
+import { readJsonObject } from "@/lib/json-body";
+import { logEvent } from "@/lib/log";
+import { RATE_LIMITS, claimRateLimitSlot, monthlyMatchLimit, releaseRateLimitSlot } from "@/lib/rate-limit";
 import {
   getSessionForMember,
   getMatchRoundContext,
@@ -62,22 +65,19 @@ function validateBody(body: Record<string, unknown>): string | null {
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { env } = await getCloudflareContext();
   const db = env.DB;
-  const { user, headers } = await authenticateRequest(request, db, env.JWT_SECRET);
+  const { user, headers } = await authenticateRequest(request, db, env.JWT_SECRET, { rotate: false });
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
   }
 
   const { id } = await params;
 
-  let body: Record<string, unknown>;
-  try {
-    const parsed = await request.json();
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("body must be a JSON object");
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return withAuthHeaders(NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }), headers);
+  const { body, refusal } = await readJsonObject(request);
+  if (refusal !== null) {
+    return withAuthHeaders(
+      NextResponse.json({ error: refusal.error }, { status: refusal.status }),
+      headers
+    );
   }
   const validationError = validateBody(body);
   if (validationError) {
@@ -109,11 +109,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       );
     }
 
-    const { round, matchesThisMonth, recommendedTmdbIds, members, accumulatedRemovedIds } =
+    const { round, shownRounds, members, accumulatedRemovedIds } =
       await getMatchRoundContext(db, id);
 
     // Round limit. Plain SELECT-then-insert: the TOCTOU race is ACCEPTED per
-    // eng review — blast radius is one extra ~$0.04 call; no locking.
+    // eng review; no locking. Requests sent together all read the same round, so
+    // what bounds the extra calls is the caller's daily limit, claimed below.
     if (round > MAX_ROUNDS_PER_SESSION) {
       return withAuthHeaders(
         NextResponse.json(
@@ -124,28 +125,52 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       );
     }
 
-    // 0 is the kill switch, and it is falsy, so `|| DEFAULT` would restore the
-    // full allowance at exactly the moment an operator meant to close it. A
-    // negative value is rejected for the mirror-image reason: `count >= -1` is
-    // always false, which reads as "unlimited" by accident.
-    const parsedLimit = Number.parseInt(env.MONTHLY_MATCH_LIMIT ?? "", 10);
-    const monthlyLimit =
-      Number.isNaN(parsedLimit) || parsedLimit < 0 ? DEFAULT_MONTHLY_MATCH_LIMIT : parsedLimit;
-    if (matchesThisMonth >= monthlyLimit) {
-      return withAuthHeaders(
-        NextResponse.json(
-          { error: "We're getting a lot of requests right now, try again later", kind: "monthly_cap" },
-          { status: 429 }
-        ),
-        headers
-      );
+    // A client may only keep or reject a film this session actually showed it.
+    // Unrecognised ids are dropped rather than rejected: a stale second tab
+    // holding an older round's ids must not hard-fail the app's costliest path.
+    const shownIds = new Set(shownRounds.flat());
+    const acceptedRemovedIds = removedTmdbIds.filter((tmdbId) => shownIds.has(tmdbId));
+    if (acceptedRemovedIds.length !== removedTmdbIds.length) {
+      logEvent("removed_ids_filtered", {
+        session_id: id,
+        submitted: removedTmdbIds.length,
+        accepted: acceptedRemovedIds.length,
+      });
     }
 
-    // The monthly cap is global, so on its own one account can spend everyone
-    // else's budget. This is the per-account share of it, and it is recorded
-    // here rather than after the model call: the round is billed the moment we
-    // ask, whether or not it comes back usable.
-    if (!(await withinRateLimit(db, RATE_LIMITS.match, user.userId))) {
+    // This round's removals lead: the prompt's exclusion list is capped from the
+    // front, and the films the group just rejected are the ones it must name.
+    const allRemovedIds = [...new Set([...acceptedRemovedIds, ...accumulatedRemovedIds])];
+    const previousRoundIds = shownRounds[0] ?? [];
+    const earlierRoundIds = [...shownIds].filter((tmdbId) => !previousRoundIds.includes(tmdbId));
+
+    const candidates = await selectCandidates(db, members, session.discoverNew, new Set(allRemovedIds));
+    // Kept means "recommend it again", which only a candidate can be. The heart
+    // may come from a screen a round behind someone else's rejection, or predate
+    // a dealbreaker, and the prompt would then demand a film it also forbids.
+    const candidateIds = new Set(candidates.map((c) => c.tmdbId));
+    const acceptedKeptIds = keptTmdbIds.filter(
+      (tmdbId) => shownIds.has(tmdbId) && candidateIds.has(tmdbId)
+    );
+    // Every name the prompt spells out — the members' own lists, and everything the
+    // session has shown — comes from one hydration of their union.
+    const titlesForNames = await getTitlesMap(db, [
+      ...new Set([
+        ...members.flatMap((m) => [...m.comfortTitles, ...m.watchlist]),
+        ...shownIds,
+        ...allRemovedIds,
+      ]),
+    ]);
+    const nameList = (ids: number[]) =>
+      ids.filter((tmdbId) => titlesForNames[tmdbId] !== undefined).map((tmdbId) => titlesForNames[tmdbId].title);
+
+    if (candidates.length < MIN_SURVIVING_RECOMMENDATIONS) throw new MatchingError("thin_results");
+
+    // Both limits are claimed here, immediately before the call, because the
+    // round is billed the moment we ask, whether or not it comes back usable.
+    // The per-account one goes first: the monthly one is everybody's, and
+    // someone past their own share must not draw it down by retrying.
+    if (!(await claimRateLimitSlot(db, RATE_LIMITS.match, user.userId))) {
       return withAuthHeaders(
         NextResponse.json(
           { error: "You've run a lot of matches today — try again tomorrow", kind: "daily_limit" },
@@ -154,40 +179,23 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         headers
       );
     }
-    await recordRateLimitHit(db, RATE_LIMITS.match, user.userId);
-
-    // A client may only keep or reject a film this session actually showed it.
-    // Unrecognised ids are dropped rather than rejected: a stale second tab
-    // holding an older round's ids must not hard-fail the app's costliest path.
-    const acceptedKeptIds = keptTmdbIds.filter((tmdbId) => recommendedTmdbIds.has(tmdbId));
-    const acceptedRemovedIds = removedTmdbIds.filter((tmdbId) => recommendedTmdbIds.has(tmdbId));
-    if (acceptedRemovedIds.length !== removedTmdbIds.length) {
-      console.log(
-        JSON.stringify({
-          event: "removed_ids_filtered",
-          session_id: id,
-          submitted: removedTmdbIds.length,
-          accepted: acceptedRemovedIds.length,
-        })
+    // 0 is the kill switch, and it is falsy, so `|| DEFAULT` would restore the
+    // full allowance at exactly the moment an operator meant to close it. A
+    // negative value is a mistake rather than an instruction, so it falls back.
+    const parsedLimit = Number.parseInt(env.MONTHLY_MATCH_LIMIT ?? "", 10);
+    const monthlyLimit =
+      Number.isNaN(parsedLimit) || parsedLimit < 0 ? DEFAULT_MONTHLY_MATCH_LIMIT : parsedLimit;
+    if (!(await claimRateLimitSlot(db, monthlyMatchLimit(monthlyLimit), "all"))) {
+      // Nothing was asked of the model, so it costs the caller nothing either.
+      await releaseRateLimitSlot(db, RATE_LIMITS.match, user.userId);
+      return withAuthHeaders(
+        NextResponse.json(
+          { error: "The app has used up its matches for now. That's on us, not you.", kind: "monthly_cap" },
+          { status: 429 }
+        ),
+        headers
       );
     }
-
-    // This round's removals lead: the prompt's exclusion list is capped from the
-    // front, and the films the group just rejected are the ones it must name.
-    const allRemovedIds = [...new Set([...acceptedRemovedIds, ...accumulatedRemovedIds])];
-
-    const candidates = await selectCandidates(db, members, session.discoverNew, new Set(allRemovedIds));
-    // Every name the prompt spells out — the members' own lists, the kept picks
-    // and the exclusions — comes from one hydration of their union.
-    const titlesForNames = await getTitlesMap(db, [
-      ...new Set([
-        ...members.flatMap((m) => [...m.comfortTitles, ...m.watchlist]),
-        ...acceptedKeptIds,
-        ...allRemovedIds,
-      ]),
-    ]);
-    const nameList = (ids: number[]) =>
-      ids.filter((tmdbId) => titlesForNames[tmdbId] !== undefined).map((tmdbId) => titlesForNames[tmdbId].title);
 
     const response = await runMatching({
       env,
@@ -207,16 +215,21 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         discoverNew: session.discoverNew,
         keptTitles: formatTitleRefs(titlesForNames, acceptedKeptIds),
         removedTitles: formatTitleRefs(titlesForNames, allRemovedIds),
+        previousRoundTitles: formatTitleRefs(titlesForNames, previousRoundIds),
+        earlierRoundTitles: formatTitleRefs(titlesForNames, earlierRoundIds),
         steeringFeedback,
         candidates,
-        solo: session.solo,
+        // Of the people this round is about, not session.solo: that counts
+        // everyone the evening was created with, including anyone who left since.
+        solo: members.length < 2,
       },
       context: { groupId: session.groupId, sessionId: id, round },
     });
 
     const recommendedIdList = response.recommendations.map((rec) => rec.tmdbId);
+    let stored: boolean;
     try {
-      await insertRecommendation(db, {
+      stored = await insertRecommendation(db, {
         sessionId: id,
         roundNumber: round,
         aiResponse: response,
@@ -229,17 +242,30 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       // Ids and counts only. The response carries member names, per-member taste
       // summaries and the conversational write-up, and invocation logs are
       // retained — this is enough to identify and re-run the round, no more.
-      console.error(
-        JSON.stringify({
-          event: "round_persist_failed",
+      logEvent(
+        "round_persist_failed",
+        {
           session_id: id,
           round,
           tmdb_ids: recommendedIdList,
           prompt_version: PROMPT_VERSION,
           message: String(err),
-        })
+        },
+        console.error
       );
       throw err;
+    }
+    if (!stored) {
+      return withAuthHeaders(
+        NextResponse.json(
+          {
+            error: "Someone in this group just deleted their account — try again without them",
+            kind: "member_deleted",
+          },
+          { status: 409 }
+        ),
+        headers
+      );
     }
 
     let titles: Record<number, TitleSummary> = {};

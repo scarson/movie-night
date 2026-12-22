@@ -4,8 +4,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
 import { MemberAvatars } from "@/components/group-picker";
 import {
   compactDestructiveButtonClasses,
@@ -31,11 +31,11 @@ function inviteLink(code: string): string {
 /**
  * Reads the invite code out of whatever the user pasted. The card next to this
  * field shows a full URL beside a Copy button, so pasting the link is the likely
- * first attempt; the code is its last path segment. Case is never normalized —
- * invite codes are case-sensitive.
+ * first attempt; the code is its last path segment, before any query or fragment
+ * the address bar added. Case is never normalized — invite codes are case-sensitive.
  */
 function inviteCodeFrom(input: string): string {
-  const trimmed = input.trim().replace(/\/+$/, "");
+  const trimmed = input.trim().replace(/[?#].*$/, "").replace(/\/+$/, "");
   return trimmed.slice(trimmed.lastIndexOf("/") + 1);
 }
 
@@ -52,8 +52,7 @@ async function fetchGroupList(): Promise<GroupSummary[] | null> {
 }
 
 export default function Groups() {
-  const { user, loading } = useAuth();
-  const router = useRouter();
+  const { user } = useAuth();
   const mounted = useRef(true);
 
   const [groups, setGroups] = useState<GroupSummary[] | null>(null);
@@ -84,12 +83,6 @@ export default function Groups() {
       mounted.current = false;
     };
   }, []);
-
-  useEffect(() => {
-    if (!loading && !user) {
-      router.replace("/");
-    }
-  }, [loading, user, router]);
 
   useEffect(() => {
     if (!user) return;
@@ -220,7 +213,7 @@ export default function Groups() {
     }
   }
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
 
   const fieldClasses =
     "min-h-11 w-full rounded-control border border-ash bg-charcoal px-md text-base text-cream placeholder:text-ash";

@@ -26,9 +26,9 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [Cloudflare Workers & D1](#section-1-cloudflare-workers--d1) | D1 queries, Workers runtime constraints, bindings | PLAT-1, PLAT-2, PLAT-3 | §1.C |
+| 1 | [Cloudflare Workers & D1](#section-1-cloudflare-workers--d1) | D1 queries, Workers runtime constraints, bindings | PLAT-1 to PLAT-6 | §1.C |
 | 2 | [Presentation & CSS](#section-2-presentation--css) | Tailwind utilities, state styling, touch targets, motion | UI-1, UI-2 | §2.C |
-| 3 | [The Prompt as a Data Structure](#section-3-the-prompt-as-a-data-structure) | `buildMatchingPrompt`, prompt invariants, member predicates | PROMPT-1, PROMPT-2, PROMPT-3 | §3.C |
+| 3 | [The Prompt as a Data Structure](#section-3-the-prompt-as-a-data-structure) | `buildMatchingPrompt`, prompt invariants, member predicates | PROMPT-1 to PROMPT-4 | §3.C |
 | — | [Orchestration](#orchestration) | Parallel subagent dispatch and output persistence | ORCH-1 | §Orchestration.C |
 | A | [Historical Changelog](#appendix-a-historical-changelog) | Provenance, validation dates, review process meta-observations | — | — |
 | B | [Unified Summary Table](#appendix-b-unified-summary-table) | All pitfalls at a glance, with severity and status | — | — |
@@ -105,11 +105,54 @@ const { results } = await db
 
 ---
 
+### PLAT-4: A count and an insert in two statements is not a limit
+
+**The Flaw:** A rate limiter counts the hits in its window, compares the count with the maximum, then records the new hit.
+
+**Why It Matters:** Every request that counts before the first insert lands is let through. Found 2026-12-22: 200 parallel matches against a limit of 30 admitted all 200, each one a paid model call. Sequential tests cannot show it.
+
+**The Fix:** Put the condition in the write, and let the write say whether it happened:
+
+```ts
+const { meta } = await db
+  .prepare(`INSERT INTO rate_limit_log (...) SELECT ?, ?, ? WHERE (SELECT COUNT(*) ...) < ?`)
+  .bind(...)
+  .run();
+return meta.changes === 1;
+```
+
+**The Lesson:** D1 runs one statement at a time, so a single conditional statement is atomic. Two awaited statements are not, however close together they look.
+
+---
+
+### PLAT-5: D1 rejects LIKE patterns longer than 50 bytes
+
+**The Flaw:** A search binds `%${query}%` to a LIKE.
+
+**Why It Matters:** D1 fails with `LIKE or GLOB pattern too complex` past 50 bytes, wildcards included, so an ordinary long film title returned a 500 (found 2026-12-22). Stock SQLite allows 50,000. The user's `%` and `_` also act as wildcards.
+
+**The Fix:** `instr(lower(title), lower(?)) > 0` for substring matches. It has no such limit and treats every character literally. Both forms fold ASCII case only. `src/test/fake-d1.ts` enforces the limit.
+
+---
+
+### PLAT-6: `wrangler d1 execute` without a target runs locally and exits 0
+
+**The Flaw:** A script accepts `--remote` for its own log line but does not pass it to wrangler.
+
+**Why It Matters:** Wrangler defaults to the local database and succeeds. `seed.ts --remote` reported success against production while writing to `.wrangler/` (found 2026-12-22).
+
+**The Fix:** Always name the target, and refuse a call that names neither or both.
+
+---
+
 ### Review Checklist
 
 - [ ] **PLAT-1** — Every dynamically-built `IN (...)` / multi-bind query whose parameter count grows with a collection is chunked below 100 bound params (via `chunk` + `D1_IN_CHUNK_SIZE`), and the collection is not assumed small.
 - [ ] **PLAT-2** — No hot path awaits two D1 reads in sequence when neither consumes the other's result. Independent reads travel in one `db.batch()`, reads that gate the response stay ahead of it, and the round-trip count is pinned by a test.
 - [ ] **PLAT-3** — No query joins a `pragma_*` table-valued function across the whole schema. Schema introspection reads `sqlite_master.sql`, and anything that must run against production D1 has been exercised with `--remote`, not only against the fake.
+- [ ] **PLAT-4** — Every limit or "only if" rule is one conditional statement whose `meta.changes` is checked, and it has a test that fires many calls at once.
+- [ ] **PLAT-5** — No LIKE pattern is built from user text.
+- [ ] **PLAT-6** — Every wrangler D1 call names `--local` or `--remote`.
 
 ---
 
@@ -198,11 +241,22 @@ function hasContent(list: string[]): boolean {
 
 ---
 
+### PROMPT-4: The model cannot return an id it was never given
+
+**The Flaw:** The response schema asks for each member's `userId`, the prompt never states one, and later code matches on the value that comes back.
+
+**Why It Matters:** The model fills the field with something plausible, and nothing fails. **🔥 Found 2026-12-22:** account deletion looked for the person's entry by `userId`, never matched, and left their name in every stored round while reporting success. Every test passed, because their fixtures contained real ids.
+
+**The Fix:** Put a short server-made id in the prompt (`m1`), restrict the schema field to those ids, and replace it with the real identity on the server (`bindMembers`). Never store identity the model wrote.
+
+---
+
 ### Review Checklist
 
 - [ ] **PROMPT-1** — Every predicate deciding how a member is described is computed over the rendered/sanitized value, not the stored array's length.
 - [ ] **PROMPT-2** — String-level invariants (quote count, line prefixes, structural tokens) were read before adding prompt text, and any new structural token is pinned in `expectStructureIntact`.
 - [ ] **PROMPT-3** — No precedence clause patches a contradiction that a conditional could have avoided.
+- [ ] **PROMPT-4** — Every id the schema asks for appears in the prompt, and identity is assigned by the server before anything is stored.
 
 ---
 
@@ -251,6 +305,10 @@ TODO — add entries as this document evolves.
 | UI-2 | A source sweep proves a class is present, not that a target is big enough | MEDIUM | VALIDATED | Section 2 |
 | PLAT-2 | Independent D1 reads awaited one at a time each cost a round trip | MEDIUM | VALIDATED | Section 1 |
 | PLAT-3 | D1 refuses `pragma_*` table-valued functions joined across every table | MEDIUM | VALIDATED | Section 1 |
+| PLAT-4 | A count and an insert in two statements is not a limit | HIGH | VALIDATED | Section 1 |
+| PLAT-5 | D1 rejects LIKE patterns longer than 50 bytes | HIGH | VALIDATED | Section 1 |
+| PLAT-6 | `wrangler d1 execute` without a target runs locally and exits 0 | HIGH | VALIDATED | Section 1 |
+| PROMPT-4 | The model cannot return an id it was never given | CRITICAL | VALIDATED | Section 3 |
 
 Severity levels: `CRITICAL` (production data loss / security), `HIGH` (correctness bug under predictable conditions), `MEDIUM` (correctness bug under edge cases), `LOW` (cleanliness / clarity).
 

@@ -3,8 +3,9 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
+import { leaveSignedOut } from "@/components/auth-provider";
 import { ProfileEditor, type ProfileDraft } from "@/components/profile-editor";
 import { ToggleRow } from "@/components/toggle-row";
 import type { TitleRef } from "@/components/title-search";
@@ -47,8 +48,7 @@ function Section({
 }
 
 export default function ProfilePage() {
-  const { user, loading, signOut } = useAuth();
-  const router = useRouter();
+  const { user, signOut } = useAuth();
 
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -56,7 +56,9 @@ export default function ProfilePage() {
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState<string | null>(null);
+  const editedDuringSaveRef = useRef(false);
 
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
   const [confirmWord, setConfirmWord] = useState("");
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -73,10 +75,6 @@ export default function ProfilePage() {
     reducedMotionSnapshot,
     reducedMotionServerSnapshot
   );
-
-  useEffect(() => {
-    if (!loading && !user) router.replace("/");
-  }, [loading, user, router]);
 
   // ReducedMotionBoot already does this app-wide, but the page that OWNS the
   // setting should not read a stale switch if it is ever mounted without it.
@@ -111,14 +109,21 @@ export default function ProfilePage() {
     };
   }, [user]);
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
 
   const save = async () => {
     if (draft === null) return;
     setSaveError(null);
     setSkipped(null);
     setSaveState("saving");
+    editedDuringSaveRef.current = false;
     const { error, notice } = await saveProfile(draft);
+    // The editor stays live while a save runs, so what landed may not be what is
+    // on screen. A title it skipped is named again by the save this edit needs.
+    if (error === null && editedDuringSaveRef.current) {
+      setSaveState("idle");
+      return;
+    }
     // The notice says "Saved" itself, and it is the half of the outcome the
     // user doesn't already know — a bare "Saved" beside it would only give the
     // two polite regions something to talk over each other about.
@@ -138,11 +143,16 @@ export default function ProfilePage() {
         setDeleting(false);
         return;
       }
-      router.replace("/");
+      leaveSignedOut();
     } catch {
       setDeleteError("We couldn't delete your account just now.");
       setDeleting(false);
     }
+  };
+
+  const leave = async () => {
+    setSignOutError(null);
+    setSignOutError(await signOut());
   };
 
   const closeConfirm = () => {
@@ -175,6 +185,7 @@ export default function ProfilePage() {
               value={draft}
               onChange={(next) => {
                 setDraft(next);
+                editedDuringSaveRef.current = true;
                 // A standing "Saved" over unsaved edits is worse than no confirmation.
                 setSaveState((state) => (state === "saved" ? "idle" : state));
                 setSkipped(null);
@@ -226,7 +237,7 @@ export default function ProfilePage() {
       <Section title="Account">
         <p className="mt-sm text-base text-cream">{user.email}</p>
         <div className="mt-lg flex flex-wrap gap-md">
-          <button type="button" onClick={() => void signOut()} className={secondaryButtonClasses}>
+          <button type="button" onClick={() => void leave()} className={secondaryButtonClasses}>
             Sign out
           </button>
           {!confirming && (
@@ -240,6 +251,11 @@ export default function ProfilePage() {
             </button>
           )}
         </div>
+        {signOutError !== null && (
+          <p role="alert" className="mt-md text-sm text-ember">
+            {signOutError}
+          </p>
+        )}
 
         {confirming && (
           <div className="mt-lg rounded-panel border border-ember p-lg">
@@ -247,11 +263,13 @@ export default function ProfilePage() {
               data-testid="delete-explanation"
               className="max-w-[62ch] text-base/[1.6] text-cream"
             >
-              This deletes your profile and your sign-in, and removes you from your groups.
-              Anything you shared with other people — the sessions you ran together and what
-              they were shown — stays with them, with your name replaced by
-              &ldquo;[deleted user]&rdquo;, so their history doesn&apos;t develop holes. This
-              can&apos;t be undone.
+              This deletes your profile, your sign-in, and any evenings you ran with
+              &ldquo;Just me tonight&rdquo;,
+              and removes you from your groups. Anything you shared with other people — the
+              sessions you ran together and what they were shown — stays with them, with your
+              name replaced by &ldquo;[deleted user]&rdquo;, so their history doesn&apos;t
+              develop holes. Feedback typed on the picks from those sessions is erased, whoever
+              typed it. This can&apos;t be undone.
             </p>
 
             <label htmlFor={confirmFieldId} className="mt-lg block text-sm text-cream">

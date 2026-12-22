@@ -30,10 +30,10 @@ export const ERROR_FRAMING = new Map<string, ErrorFraming>([
   // The provider's own 429 — the one genuinely momentary member of the family.
   ["rate_limited", { heading: "Everyone picked tonight", retry: true }],
   // Not momentary, despite sharing a status code with the one above. The cap
-  // counts `recommendations` rows since the 1st of the UTC month, and a refusal
-  // writes no row, so the number a retry is measured against cannot move until
-  // the month rolls over or an operator raises the limit.
-  ["monthly_cap", { heading: "Everyone picked tonight", retry: false }],
+  // counts rounds asked for since the 1st of the UTC month, so the number a
+  // retry is measured against cannot move until the month rolls over or an
+  // operator raises the limit.
+  ["monthly_cap", { heading: "We're out of matches for now", retry: false }],
   ["malformed", { heading: "That came back garbled", retry: true }],
   [
     "thin_results",
@@ -42,6 +42,7 @@ export const ERROR_FRAMING = new Map<string, ErrorFraming>([
   ["round_limit", { heading: "That's the evening's last round", retry: false }],
   // Same reason as the monthly cap, over a shorter window: a day, not a moment.
   ["daily_limit", { heading: "That's today's last round", retry: false }],
+  ["member_deleted", { heading: "Your group just changed", retry: true }],
   ["left_group", { heading: "You've left this group", retry: false }],
 ]);
 

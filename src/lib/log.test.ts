@@ -63,6 +63,19 @@ describe("logEvent", () => {
     });
   });
 
+  it("prints a number whatever its field is called, so token counts are readable", () => {
+    const sink = vi.fn();
+
+    logEvent("matching_call", { tokens_in: 100, tokens_out: 200, token: "sk-ant-real" }, sink);
+
+    expect(JSON.parse(sink.mock.calls[0][0])).toEqual({
+      event: "matching_call",
+      tokens_in: 100,
+      tokens_out: 200,
+      token: "[redacted]",
+    });
+  });
+
   it("redacts an email address but leaves a user id alone", () => {
     const sink = vi.fn();
 

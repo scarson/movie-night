@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
 import { parseJsonColumn } from "@/lib/db";
+import { logEvent } from "@/lib/log";
 import { getSessionForMember, getTitlesMap } from "@/lib/movie-sessions";
 import { isMatchingResponse } from "@/lib/matching";
 import type { MatchingResponse } from "@/types/matching";
@@ -35,7 +36,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     // pool the round was chosen from, which nothing below this reads.
     const latest = await db
       .prepare(
-        "SELECT round_number, ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC LIMIT 1"
+        "SELECT round_number, ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC, created_at DESC LIMIT 1"
       )
       .bind(id)
       .first<Pick<RecommendationRow, "round_number" | "ai_response">>();
@@ -49,8 +50,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       if (isMatchingResponse(parsed)) {
         response = parsed;
       } else {
-        console.error(
-          JSON.stringify({ event: "corrupt_ai_response", session_id: id, round: latest.round_number })
+        logEvent(
+          "corrupt_ai_response",
+          { session_id: id, round: latest.round_number },
+          console.error
         );
       }
     }

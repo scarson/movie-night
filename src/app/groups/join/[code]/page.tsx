@@ -5,6 +5,7 @@
 import { use, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthRetry } from "@/components/auth-gate";
 import { googleSignInUrl } from "@/components/auth-provider";
 import { primaryButtonClasses } from "@/components/control-classes";
 
@@ -16,7 +17,7 @@ export default function JoinPage({
   params: Promise<{ code: string }>;
 }) {
   const { code } = use(params);
-  const { user, loading } = useAuth();
+  const { user, loading, failed } = useAuth();
   const [joined, setJoined] = useState<{ id: string; name: string } | null>(null);
   // `terminal` separates "this code will never work" from "that didn't work just
   // now". Only the first earns advice about the link itself.
@@ -48,11 +49,12 @@ export default function JoinPage({
       if (res.ok && body.id && body.name) {
         setJoined({ id: body.id, name: body.name });
       } else {
-        // 404 is the only answer about the code; 403 is about this account.
-        // A 429 or a 5xx says nothing about either and may well work next time.
+        // Two answers are about the code itself: 400, it is the wrong shape for
+        // one, and 404, it matches no group. A 429 or a 5xx says nothing about
+        // it and may well work next time.
         setError({
           message: body.error ?? "Couldn't join right now — try again.",
-          terminal: res.status === 404 || res.status === 403,
+          terminal: res.status === 400 || res.status === 404,
         });
       }
     } catch {
@@ -94,11 +96,14 @@ export default function JoinPage({
             {code}
           </p>
 
-          {loading ? null : user ? (
+          {failed ? (
+            <AuthRetry />
+          ) : loading ? null : user ? (
             <>
               <p className="mt-lg max-w-[42ch] text-base text-ash">
-                Joining adds you to the group and shares your taste profile with
-                its other members. You can leave any time.
+                Joining adds you to the group, and its matches will read your
+                taste profile. The others see what the AI writes about your
+                taste, not your lists. You can leave any time.
               </p>
               <button
                 type="button"

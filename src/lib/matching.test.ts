@@ -5,7 +5,8 @@ import { describe, it, expect, vi } from "vitest";
 import { APIError, APIConnectionError, APIConnectionTimeoutError } from "@anthropic-ai/sdk";
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
-import { MATCHING_RESPONSE_SCHEMA, type MatchingResponse } from "@/types/matching";
+import { apiMessage, modelReply, type ModelReply } from "@/test/model-reply";
+import { MATCHING_RESPONSE_SCHEMA, matchingResponseSchema, type MatchingResponse } from "@/types/matching";
 import {
   selectCandidates,
   buildMatchingPrompt,
@@ -27,15 +28,16 @@ function seedTitle(
   db: D1Database,
   tmdbId: number,
   title: string,
-  opts: { genres?: string[]; popularity?: number; year?: number; synopsis?: string } = {}
+  opts: { genres?: string[]; popularity?: number; year?: number; synopsis?: string; contentType?: "movie" | "tv" } = {}
 ) {
   return db
     .prepare(
       `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, popularity, created_at)
-       VALUES (?, 'movie', ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       tmdbId,
+      opts.contentType ?? "movie",
       title,
       opts.year ?? 2020,
       JSON.stringify(opts.genres ?? ["Drama"]),
@@ -76,6 +78,8 @@ function promptInput(overrides: Partial<MatchingPromptInput> = {}): MatchingProm
     discoverNew: false,
     keptTitles: [],
     removedTitles: [],
+    previousRoundTitles: [],
+    earlierRoundTitles: [],
     steeringFeedback: "",
     candidates: [candidate(1), candidate(2), candidate(3), candidate(4), candidate(5)],
     solo: false,
@@ -113,19 +117,7 @@ function validResponse(tmdbIds: number[]): MatchingResponse {
   };
 }
 
-/** The injected fake client MUST return a leading thinking block (plan requirement). */
-function apiMessage(text: string, stopReason = "end_turn"): Message {
-  return {
-    content: [
-      { type: "thinking", thinking: "", signature: "x" },
-      { type: "text", text },
-    ],
-    stop_reason: stopReason,
-    usage: { input_tokens: 100, output_tokens: 200 },
-  } as unknown as Message;
-}
-
-function fakeClientFactory(outcomes: Array<Message | Error>) {
+function fakeClientFactory(outcomes: Array<Message | Error | ModelReply>) {
   const created: MessageCreateParamsNonStreaming[] = [];
   const apiKeys: string[] = [];
   let call = 0;
@@ -138,7 +130,7 @@ function fakeClientFactory(outcomes: Array<Message | Error>) {
           const outcome = outcomes[Math.min(call, outcomes.length - 1)];
           call++;
           if (outcome instanceof Error) throw outcome;
-          return outcome;
+          return typeof outcome === "function" ? outcome(params) : outcome;
         },
       },
     };
@@ -294,6 +286,60 @@ describe("selectCandidates", () => {
     expect(result[199].tmdbId).toBe(200);
   });
 
+  it("counts the titles members reference towards the 200", async () => {
+    const db = createFakeD1(loadMigration());
+    const rows: string[] = [];
+    for (let i = 1; i <= 260; i++) {
+      rows.push(
+        `(${i}, 'movie', 'Bulk ${i}', 2020, '["Drama"]', 'Synopsis.', ${1000 - i}, '2026-01-01T00:00:00.000Z')`
+      );
+    }
+    await db.exec(
+      `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, popularity, created_at) VALUES ${rows.join(",")}`
+    );
+
+    const profiles = [{ comfortTitles: [255, 256], watchlist: [257], dealbreakers: [] }];
+    const result = await selectCandidates(db, profiles, false, new Set());
+
+    expect(result).toHaveLength(200);
+    // The three displace the least popular of the pool, not each other.
+    expect(result.slice(196).map((t) => t.tmdbId)).toEqual([197, 255, 256, 257]);
+  });
+
+  it("never offers a TV row from the popularity pool, even one sharing a film's id", async () => {
+    // titles is keyed by (tmdb_id, content_type), so one id can name a film and a show.
+    const db = createFakeD1(loadMigration());
+    await seedTitle(db, 1, "Film", { popularity: 10 });
+    await seedTitle(db, 1, "Show With The Film's Id", { popularity: 98, contentType: "tv" });
+    await seedTitle(db, 2, "Show", { popularity: 99, contentType: "tv" });
+
+    const result = await selectCandidates(db, [emptyProfile()], false, new Set());
+
+    expect(result.map((t) => t.title)).toEqual(["Film"]);
+  });
+
+  it("never offers a TV row for an id a profile references", async () => {
+    const db = createFakeD1(loadMigration());
+    // Enough popular films to push the referenced ids out of the pool.
+    const rows: string[] = [];
+    for (let i = 1; i <= 250; i++) {
+      rows.push(
+        `(${1000 + i}, 'movie', 'Popular ${i}', 2020, '["Drama"]', 'Synopsis.', ${500 - i}, '2026-01-01T00:00:00.000Z')`
+      );
+    }
+    await db.exec(
+      `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, popularity, created_at) VALUES ${rows.join(",")}`
+    );
+    await seedTitle(db, 7, "Film", { popularity: 0.1 });
+    await seedTitle(db, 7, "Show With The Film's Id", { popularity: 0.1, contentType: "tv" });
+    await seedTitle(db, 8, "Show", { popularity: 0.1, contentType: "tv" });
+
+    const profiles = [{ comfortTitles: [7], watchlist: [8], dealbreakers: [] }];
+    const result = await selectCandidates(db, profiles, false, new Set());
+
+    expect(result.map((t) => t.title).filter((title) => !title.startsWith("Popular"))).toEqual(["Film"]);
+  });
+
   it("excludes removed ids from the candidate pool", async () => {
     const db = createFakeD1(loadMigration());
     for (let i = 1; i <= 20; i++) await seedTitle(db, i, `Title ${i}`, { popularity: 100 - i });
@@ -343,6 +389,28 @@ describe("buildMatchingPrompt", () => {
   it("includes the injection guardrail verbatim in the system prompt", () => {
     const { system } = buildMatchingPrompt(promptInput());
     expect(system).toContain(GUARDRAIL);
+  });
+
+  describe("member identity", () => {
+    it("gives every member an id on its own line, and never the database id", () => {
+      const { user } = buildMatchingPrompt(promptInput());
+      const blocks = user.split("Member: ").slice(1);
+
+      expect(blocks[0]).toMatch(/^Ana\n- Id: m1\n/);
+      expect(blocks[1]).toMatch(/^Ben\n- Id: m2\n/);
+      expect(user).not.toContain("u-ana");
+      expect(user).not.toContain("u-ben");
+    });
+
+    it.each([
+      ["group", promptInput()],
+      ["solo", promptInput({ members: [member("Ana")], solo: true })],
+    ])("tells the model to answer with that id and keep it out of the prose (%s)", (_label, input) => {
+      const { system } = buildMatchingPrompt(input);
+
+      expect(system).toMatch(/userId set to .* Id line/);
+      expect(system).toContain("Never write an Id in any other field");
+    });
   });
 
   describe("a member who has saved nothing", () => {
@@ -635,7 +703,7 @@ describe("buildMatchingPrompt", () => {
     });
 
     it("PROMPT_VERSION is bumped so a round is attributable to this prompt", () => {
-      expect(PROMPT_VERSION).toBe("p1.3");
+      expect(PROMPT_VERSION).toBe("p1.4");
     });
   });
 
@@ -731,6 +799,7 @@ describe("buildMatchingPrompt", () => {
       expect(weightLine).not.toContain("Ben");
       expect(weightLine).not.toContain("Cleo");
       expect(weightLine).toContain("apply silently");
+      expect(weightLine).toContain("Never surface this weighting in any output");
       expect(user.toLowerCase()).not.toContain("rough day");
     });
   });
@@ -774,6 +843,48 @@ describe("buildMatchingPrompt", () => {
     expect(system).toContain("Inception (tmdbId 27205)");
     expect(system).toContain("Do NOT recommend");
     expect(system).toContain("The Room (tmdbId 17473)");
+  });
+
+  describe("what earlier rounds showed", () => {
+    const shown = {
+      previousRoundTitles: ["Heat (tmdbId 949)", "Ronin (tmdbId 8195)"],
+      earlierRoundTitles: ["Drive (tmdbId 64690)"],
+    };
+
+    it("lists the previous round in rank order, so feedback about it has something to refer to", () => {
+      const { system } = buildMatchingPrompt(
+        promptInput({ ...shown, steeringFeedback: "less like the second one" })
+      );
+
+      expect(system).toContain(
+        "- The previous round recommended, best match first: Heat (tmdbId 949), Ronin (tmdbId 8195)"
+      );
+      expect(system).toContain("- Rounds before that also showed: Drive (tmdbId 64690)");
+    });
+
+    it("asks for films they have not seen offered, without rejecting the ones they have", () => {
+      const { system } = buildMatchingPrompt(promptInput(shown));
+
+      expect(system).toContain("REFINEMENT ROUND");
+      expect(system).toContain("prefer movies not shown in any earlier round");
+      expect(system).not.toContain("Do NOT recommend any of these movies");
+    });
+
+    it("leaves out the earlier-rounds line when there was only one", () => {
+      const { system } = buildMatchingPrompt(promptInput({ ...shown, earlierRoundTitles: [] }));
+      expect(system).not.toContain("Rounds before that");
+    });
+  });
+
+  it("rules out dealbreakers absolutely, above any weighting", () => {
+    // Only genre tags TMDB knows are filtered in code. Mood tags, custom
+    // entries and the unmapped genres reach the model as a line in a member
+    // block, and this rule is all that gives that line force.
+    for (const input of [promptInput(), promptInput({ members: [member("Ana")], solo: true })]) {
+      const { system } = buildMatchingPrompt(input);
+      expect(system).toMatch(/- A dealbreaker is absolute\. Never recommend a movie that matches/);
+      expect(system).toMatch(/No preference weighting overrides a dealbreaker/);
+    }
   });
 
   it("omits the refinement note on round 1", () => {
@@ -1039,7 +1150,7 @@ describe("parseMatchingResponse", () => {
 describe("runMatching", () => {
   it("calls the API with the locked parameters and returns the parsed response", async () => {
     const response = validResponse([1, 2, 3, 4, 5]);
-    const { factory, created, apiKeys } = fakeClientFactory([apiMessage(JSON.stringify(response))]);
+    const { factory, created, apiKeys } = fakeClientFactory([modelReply(response)]);
     const log = vi.fn();
 
     const result = await runMatching({
@@ -1059,7 +1170,7 @@ describe("runMatching", () => {
     expect(params.thinking).toEqual({ type: "adaptive" });
     expect(params.output_config).toEqual({
       effort: "medium",
-      format: { type: "json_schema", schema: MATCHING_RESPONSE_SCHEMA },
+      format: { type: "json_schema", schema: matchingResponseSchema(["m1", "m2"]) },
     });
     expect(typeof params.system).toBe("string");
     expect(params.messages).toHaveLength(1);
@@ -1068,7 +1179,7 @@ describe("runMatching", () => {
 
   it("extracts the text block even though a thinking block comes first, and logs the structured line", async () => {
     const response = validResponse([1, 2, 3]);
-    const { factory } = fakeClientFactory([apiMessage(JSON.stringify(response))]);
+    const { factory } = fakeClientFactory([modelReply(response)]);
     const log = vi.fn();
 
     await runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log });
@@ -1087,6 +1198,7 @@ describe("runMatching", () => {
       latency_ms: expect.any(Number),
       tokens_in: 100,
       tokens_out: 200,
+      stop_reason: "end_turn",
       response_valid: true,
       dropped_ids: [],
     });
@@ -1094,7 +1206,7 @@ describe("runMatching", () => {
 
   it("logs dropped ids when recommendations are filtered", async () => {
     const response = validResponse([1, 2, 3, 999]);
-    const { factory } = fakeClientFactory([apiMessage(JSON.stringify(response))]);
+    const { factory } = fakeClientFactory([modelReply(response)]);
     const log = vi.fn();
 
     const result = await runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log });
@@ -1104,11 +1216,91 @@ describe("runMatching", () => {
     expect(line.dropped_ids).toEqual([999]);
   });
 
+  describe("binding taste-map entries to members", () => {
+    /** The reply a model would send, with its member list replaced by `rewrite`. */
+    function replyWithMembers(
+      rewrite: (members: MatchingResponse["tasteMap"]["members"]) => MatchingResponse["tasteMap"]["members"]
+    ): ModelReply {
+      return (params) => {
+        const sent = modelReply(validResponse([1, 2, 3]))(params);
+        const text = sent.content.find((block) => block.type === "text")!;
+        const body = JSON.parse((text as { text: string }).text) as MatchingResponse;
+        body.tasteMap.members = rewrite(body.tasteMap.members);
+        return apiMessage(JSON.stringify(body));
+      };
+    }
+
+    const run = (outcomes: Array<Message | Error | ModelReply>, input = promptInput()) => {
+      const { factory, created } = fakeClientFactory(outcomes);
+      const result = runMatching({ env: ENV, input, context: CONTEXT, clientFactory: factory, log: vi.fn() });
+      return { result, created };
+    };
+
+    it("replaces the prompt id with the database id and the name with the member's own", async () => {
+      const { result } = run([
+        replyWithMembers((members) => members.map((m) => ({ ...m, name: "whatever the model wrote" }))),
+      ]);
+
+      expect((await result).tasteMap.members.map(({ userId, name }) => ({ userId, name }))).toEqual([
+        { userId: "u-ana", name: "Ana" },
+        { userId: "u-ben", name: "Ben" },
+      ]);
+    });
+
+    it("matches entries by id, not position, and returns them in member order", async () => {
+      const { result } = run([replyWithMembers((members) => [...members].reverse())]);
+      const { members } = (await result).tasteMap;
+
+      expect(members.map((m) => m.userId)).toEqual(["u-ana", "u-ben"]);
+      expect(members.map((m) => m.summary)).toEqual(["Loves slow-burn dramas.", "Prefers thrillers."]);
+    });
+
+    it("accepts an id returned in the other case, which an enum does not rule out", async () => {
+      const { result } = run([
+        replyWithMembers((members) => members.map((m) => ({ ...m, userId: m.userId.toUpperCase() }))),
+      ]);
+
+      expect((await result).tasteMap.members.map((m) => m.userId)).toEqual(["u-ana", "u-ben"]);
+    });
+
+    it.each<[string, Parameters<typeof replyWithMembers>[0]]>([
+      ["an invented id", ([first, second]) => [first, { ...second, userId: "ben" }]],
+      ["a missing member", ([first]) => [first]],
+      ["the same member twice", ([first]) => [first, first]],
+      ["an extra entry", ([first, second]) => [first, second, second]],
+    ])("treats %s as malformed and retries once", async (_label, rewrite) => {
+      const { result, created } = run([replyWithMembers(rewrite), modelReply(validResponse([1, 2, 3]))]);
+
+      expect((await result).tasteMap.members.map((m) => m.userId)).toEqual(["u-ana", "u-ben"]);
+      expect(created).toHaveLength(2);
+    });
+
+    it("constrains userId to the ids this prompt states", async () => {
+      const { result, created } = run([modelReply(validResponse([1, 2, 3]))]);
+      await result;
+
+      const format = created[0].output_config!.format as unknown as {
+        schema: typeof MATCHING_RESPONSE_SCHEMA;
+      };
+      const memberSchema = format.schema.properties.tasteMap.properties.members.items;
+      expect(memberSchema.properties.userId).toEqual({ type: "string", enum: ["m1", "m2"] });
+    });
+
+    it("stores the name as the prompt showed it, so the prose and the entry agree", async () => {
+      const { result } = run(
+        [modelReply(validResponse([1, 2, 3]))],
+        promptInput({ members: [member("  Ana\n<b>Lee</b> "), member("Ben")] })
+      );
+
+      expect((await result).tasteMap.members[0].name).toBe("Ana bLee/b");
+    });
+  });
+
   it("treats stop_reason max_tokens as malformed and retries once", async () => {
     const good = validResponse([1, 2, 3]);
     const { factory, created } = fakeClientFactory([
       apiMessage("truncated {", "max_tokens"),
-      apiMessage(JSON.stringify(good)),
+      modelReply(good),
     ]);
     const log = vi.fn();
 
@@ -1127,6 +1319,18 @@ describe("runMatching", () => {
 
     await expect(
       runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log })
+    ).rejects.toMatchObject({ kind: "malformed" });
+    expect(created).toHaveLength(2);
+  });
+
+  it.each(["max_tokens", "refusal"])("never uses the answer in a turn that stopped on %s, however complete it looks", async (stopReason) => {
+    const complete = modelReply(validResponse([1, 2, 3]));
+    const { factory, created } = fakeClientFactory([
+      (params) => ({ ...complete(params), stop_reason: stopReason }) as Message,
+    ]);
+
+    await expect(
+      runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log: vi.fn() })
     ).rejects.toMatchObject({ kind: "malformed" });
     expect(created).toHaveLength(2);
   });
@@ -1156,15 +1360,52 @@ describe("runMatching", () => {
     expect(created).toHaveLength(2);
   });
 
-  it("does NOT retry thin_results", async () => {
-    const thin = validResponse([1, 2]);
-    const { factory, created } = fakeClientFactory([apiMessage(JSON.stringify(thin))]);
+  it("does NOT retry thin_results, and logs the ids that made the reply thin", async () => {
+    const thin = validResponse([1, 2, 998, 999]);
+    const { factory, created } = fakeClientFactory([modelReply(thin)]);
     const log = vi.fn();
 
     await expect(
       runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log })
     ).rejects.toMatchObject({ kind: "thin_results" });
     expect(created).toHaveLength(1);
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+      event: "matching_call",
+      failure: "thin_results",
+      dropped_ids: [998, 999],
+    });
+  });
+
+  it("logs one line for a provider call that never completed", async () => {
+    // matching_call needs a reply to describe, so without this a timeout or an
+    // overload leaves nothing in the log that names the session.
+    const cases: Array<[Error, string]> = [
+      [new APIConnectionError({ message: "boom" }), "timeout"],
+      [new APIError(429, { type: "error" }, "rate limited", new Headers()), "rate_limited"],
+      [new APIError(529, { type: "error" }, "overloaded", new Headers()), "overloaded"],
+      [new APIError(400, { type: "error" }, "bad request", new Headers()), "unexpected"],
+    ];
+    for (const [err, failure] of cases) {
+      const { factory } = fakeClientFactory([err]);
+      const log = vi.fn();
+
+      await expect(
+        runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log })
+      ).rejects.toThrow();
+
+      expect(log.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+        {
+          event: "provider_call_failed",
+          group_id: "g1",
+          session_id: "s1",
+          round: 1,
+          model: MATCHING_MODEL,
+          prompt_version: PROMPT_VERSION,
+          latency_ms: expect.any(Number),
+          failure,
+        },
+      ]);
+    }
   });
 
   it("maps APIConnectionError to timeout without retrying", async () => {

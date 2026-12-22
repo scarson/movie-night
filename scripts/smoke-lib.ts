@@ -40,6 +40,31 @@ export function landingCheck(status: number, body: string): CheckResult {
   return { name: "landing page renders", ok: true, detail: `GET / returned 200, ${body.length} bytes of HTML` };
 }
 
+const SECURITY_HEADERS = [
+  "Content-Security-Policy",
+  "X-Content-Type-Options",
+  "Referrer-Policy",
+  "Strict-Transport-Security",
+];
+
+/**
+ * OpenNext applies next.config.ts headers in the routing step in front of its
+ * server handler, so a worker.ts that skips that step serves every page without
+ * them. Only a request to a real Worker can tell.
+ */
+export function securityHeadersCheck(headers: Headers, path: string): CheckResult {
+  const name = "security headers are served";
+  const missing = SECURITY_HEADERS.filter((header) => !headers.has(header));
+  return missing.length === 0
+    ? { name, ok: true, detail: `GET ${path} carries all ${SECURITY_HEADERS.length}` }
+    : {
+        name,
+        ok: false,
+        detail: `GET ${path} is missing ${missing.join(", ")}`,
+        remedy: "Check worker.ts hands requests to OpenNext's generated worker, and next.config.ts still sets them.",
+      };
+}
+
 /**
  * The negative control from `dev/reports/2026-08-01-e2e-smoke-verification.md`:
  * an unauthenticated `/api/auth/me` must refuse. A 200 means the gate is open; a

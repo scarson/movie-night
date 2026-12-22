@@ -39,7 +39,7 @@ panel (**1.34:1**) with a midnight knob on that track (**1.53:1**) — two failu
 ash ring (**5.44:1**) and an ash knob (**4.06:1**). The on state already cleared via amber
 (**7.34:1** track over the composited amber-glow panel, **9.04:1** knob).
 
-**On the aesthetic risk:** the densest surface is the genre chip grid, ~18 outlined pills
+**On the aesthetic risk:** the densest surface is the genre chip grid, 30 outlined pills
 at once. Checked at both widths — it reads as a calm outlined set, not a shout, and the
 hierarchy still holds (amber owns selected and primary; kept-slate dividers stay visibly
 fainter than control boundaries, which is the intended distinction). If it ever does read

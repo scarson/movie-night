@@ -6,7 +6,9 @@ import { Suspense, useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { AuthGate } from "@/components/auth-gate";
 import { Chip } from "@/components/chip";
+import { GroupMissing } from "@/components/group-missing";
 import { MemberAvatars } from "@/components/group-picker";
 import { PhasedLoading } from "@/components/phased-loading";
 import { RoughDayToggle } from "@/components/rough-day-toggle";
@@ -34,12 +36,13 @@ const QUICK_TAGS = [
 const MAX_QUICK_TAGS = 3;
 
 function Quick() {
-  const { user, loading } = useAuth();
+  const { user } = useAuth();
   const router = useRouter();
   const groupId = useSearchParams().get("group");
 
   const [group, setGroup] = useState<GroupSummary | null>(null);
   const [groupFailed, setGroupFailed] = useState(false);
+  const [groupMissing, setGroupMissing] = useState(false);
   const [moodVibes, setMoodVibes] = useState<string[]>([]);
   const [limitHit, setLimitHit] = useState(false);
   const [roughDay, setRoughDay] = useState(false);
@@ -53,10 +56,6 @@ function Quick() {
   const errorHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const tagsLabelId = useId();
 
-  useEffect(() => {
-    if (!loading && !user) router.replace("/");
-  }, [loading, user, router]);
-
   // The CTA the user was on unmounts with the error screen; without this the
   // focus ring falls off onto <body>.
   useEffect(() => {
@@ -69,20 +68,25 @@ function Quick() {
     (async () => {
       const loaded = await fetchGroup(groupId);
       if (cancelled) return;
+      if (loaded.status === "missing") {
+        setGroupMissing(true);
+        return;
+      }
       // Falling back to the solo-looking screen would hide who this match is
       // actually for — the group id in the URL still drives the session.
-      if (loaded === null) {
+      if (loaded.status === "error") {
         setGroupFailed(true);
         return;
       }
-      setGroup(loaded);
+      setGroup(loaded.group);
     })();
     return () => {
       cancelled = true;
     };
   }, [user, groupId]);
 
-  if (!user) return null;
+  if (!user) return <AuthGate />;
+  if (groupMissing) return <GroupMissing />;
 
   const others = (group?.members ?? []).filter((m) => m.userId !== user.userId);
   const atTagLimit = moodVibes.length >= MAX_QUICK_TAGS;
@@ -133,9 +137,7 @@ function Quick() {
     });
     if (created.sessionId === null) {
       setMatchDone(true);
-      // A session that never got created carries no matching-error kind, so it
-      // takes the default framing: a plain, retryable failure.
-      setMatchError({ message: created.error ?? "Something went wrong.", kind: null });
+      setMatchError({ message: created.error ?? "Something went wrong.", kind: created.kind });
       return;
     }
     setSessionId(created.sessionId);
@@ -190,6 +192,11 @@ function Quick() {
           {framing.loosen === true && (
             <Link href="/profile" className={primaryButtonClasses}>
               Edit your dealbreakers
+            </Link>
+          )}
+          {matchError.kind === "left_group" && (
+            <Link href="/tonight" className={primaryButtonClasses}>
+              Back to tonight
             </Link>
           )}
           <button

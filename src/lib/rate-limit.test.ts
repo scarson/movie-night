@@ -3,7 +3,7 @@
 
 import { describe, it, expect } from "vitest";
 import { createFakeD1, loadMigration, withFailingStatement } from "@/test/fake-d1";
-import { RATE_LIMITS, withinRateLimit, recordRateLimitHit, type RateLimitRule } from "./rate-limit";
+import { RATE_LIMITS, claimRateLimitSlot, monthlyMatchLimit, type RateLimitRule } from "./rate-limit";
 
 const TEN_MINUTE_RULE: RateLimitRule = { scope: "test_scope", max: 3, window: "-10 minutes" };
 const DAY_RULE: RateLimitRule = { scope: "test_day_scope", max: 3, window: "-24 hours" };
@@ -27,27 +27,39 @@ async function countHits(db: D1Database, scope: string, key: string): Promise<nu
   return row?.count ?? 0;
 }
 
-describe("withinRateLimit", () => {
-  it("allows a key with fewer hits than the rule's max inside the window", async () => {
+describe("claimRateLimitSlot", () => {
+  it("admits exactly the rule's max, recording one hit for each", async () => {
     const db = createFakeD1(loadMigration());
-    await seedHit(db, TEN_MINUTE_RULE.scope, "k1", minutesAgo(1));
-    await seedHit(db, TEN_MINUTE_RULE.scope, "k1", minutesAgo(1));
 
-    await expect(withinRateLimit(db, TEN_MINUTE_RULE, "k1")).resolves.toBe(true);
+    const admitted = [];
+    for (let i = 0; i < 5; i++) admitted.push(await claimRateLimitSlot(db, TEN_MINUTE_RULE, "k1"));
+
+    expect(admitted).toEqual([true, true, true, false, false]);
+    // A refusal is not itself a hit, or a client that keeps retrying would
+    // never be let back in.
+    expect(await countHits(db, TEN_MINUTE_RULE.scope, "k1")).toBe(3);
   });
 
-  it("refuses once the hits inside the window reach the rule's max", async () => {
+  it("admits no more than the max when every request arrives at once", async () => {
     const db = createFakeD1(loadMigration());
-    for (let i = 0; i < 3; i++) await seedHit(db, TEN_MINUTE_RULE.scope, "k1", minutesAgo(1));
 
-    await expect(withinRateLimit(db, TEN_MINUTE_RULE, "k1")).resolves.toBe(false);
+    const admitted = await Promise.all(
+      Array.from({ length: 200 }, () => claimRateLimitSlot(db, TEN_MINUTE_RULE, "k1"))
+    );
+
+    expect(admitted.filter(Boolean)).toHaveLength(3);
+  });
+
+  it("refuses everything under a max of 0", async () => {
+    const db = createFakeD1(loadMigration());
+    await expect(claimRateLimitSlot(db, { ...TEN_MINUTE_RULE, max: 0 }, "k1")).resolves.toBe(false);
   });
 
   it("ignores hits older than the rule's window", async () => {
     const db = createFakeD1(loadMigration());
     for (let i = 0; i < 3; i++) await seedHit(db, TEN_MINUTE_RULE.scope, "k1", minutesAgo(15));
 
-    await expect(withinRateLimit(db, TEN_MINUTE_RULE, "k1")).resolves.toBe(true);
+    await expect(claimRateLimitSlot(db, TEN_MINUTE_RULE, "k1")).resolves.toBe(true);
   });
 
   it("counts a longer window's older hits that a ten-minute rule would ignore", async () => {
@@ -56,7 +68,7 @@ describe("withinRateLimit", () => {
     const db = createFakeD1(loadMigration());
     for (let i = 0; i < 3; i++) await seedHit(db, DAY_RULE.scope, "k1", minutesAgo(600));
 
-    await expect(withinRateLimit(db, DAY_RULE, "k1")).resolves.toBe(false);
+    await expect(claimRateLimitSlot(db, DAY_RULE, "k1")).resolves.toBe(false);
   });
 
   it("counts only this rule's scope and only the given key", async () => {
@@ -66,18 +78,7 @@ describe("withinRateLimit", () => {
       await seedHit(db, TEN_MINUTE_RULE.scope, "k2", minutesAgo(1));
     }
 
-    await expect(withinRateLimit(db, TEN_MINUTE_RULE, "k1")).resolves.toBe(true);
-  });
-});
-
-describe("recordRateLimitHit", () => {
-  it("records a hit that withinRateLimit then counts", async () => {
-    const db = createFakeD1(loadMigration());
-
-    for (let i = 0; i < 3; i++) await recordRateLimitHit(db, TEN_MINUTE_RULE, "k1");
-
-    expect(await countHits(db, TEN_MINUTE_RULE.scope, "k1")).toBe(3);
-    await expect(withinRateLimit(db, TEN_MINUTE_RULE, "k1")).resolves.toBe(false);
+    await expect(claimRateLimitSlot(db, TEN_MINUTE_RULE, "k1")).resolves.toBe(true);
   });
 
   it("prunes this key's rows from outside the rule's window", async () => {
@@ -85,7 +86,7 @@ describe("recordRateLimitHit", () => {
     const old = minutesAgo(15);
     await seedHit(db, TEN_MINUTE_RULE.scope, "k1", old);
 
-    await recordRateLimitHit(db, TEN_MINUTE_RULE, "k1");
+    await claimRateLimitSlot(db, TEN_MINUTE_RULE, "k1");
 
     const { results } = await db
       .prepare("SELECT at FROM rate_limit_log WHERE scope = ? AND key = ?")
@@ -103,23 +104,38 @@ describe("recordRateLimitHit", () => {
     await seedHit(db, DAY_RULE.scope, "k1", old);
     await seedHit(db, TEN_MINUTE_RULE.scope, "k2", old);
 
-    await recordRateLimitHit(db, TEN_MINUTE_RULE, "k1");
+    await claimRateLimitSlot(db, TEN_MINUTE_RULE, "k1");
 
     expect(await countHits(db, DAY_RULE.scope, "k1")).toBe(1);
     expect(await countHits(db, TEN_MINUTE_RULE.scope, "k2")).toBe(1);
   });
 
-  it("still records the hit when the prune fails", async () => {
-    // The prune is housekeeping and is deliberately not batched with the
-    // INSERT: D1's batch() is a transaction, so a failed prune would roll back
-    // the rate-limit record while the caller goes on to spend anyway.
+  it("still admits and records the hit when the prune fails", async () => {
     const db = withFailingStatement(createFakeD1(loadMigration()), {
       match: "DELETE FROM rate_limit_log",
     });
 
-    await expect(recordRateLimitHit(db, TEN_MINUTE_RULE, "k1")).resolves.toBeUndefined();
+    await expect(claimRateLimitSlot(db, TEN_MINUTE_RULE, "k1")).resolves.toBe(true);
 
     expect(await countHits(db, TEN_MINUTE_RULE.scope, "k1")).toBe(1);
+  });
+});
+
+describe("monthlyMatchLimit", () => {
+  it("counts from the start of the UTC calendar month", async () => {
+    const db = createFakeD1(loadMigration());
+    const now = new Date();
+    const monthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1);
+    const rule = monthlyMatchLimit(2);
+    await seedHit(db, rule.scope, "all", new Date(monthStart - 1).toISOString());
+    await seedHit(db, rule.scope, "all", new Date(monthStart).toISOString());
+
+    await expect(claimRateLimitSlot(db, rule, "all")).resolves.toBe(true);
+    await expect(claimRateLimitSlot(db, rule, "all")).resolves.toBe(false);
+  });
+
+  it("does not share a bucket with any per-user rule", () => {
+    expect(Object.values(RATE_LIMITS).map((rule) => rule.scope)).not.toContain(monthlyMatchLimit(1).scope);
   });
 });
 

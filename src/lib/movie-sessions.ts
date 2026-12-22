@@ -47,10 +47,15 @@ export async function createSoloGroup(db: D1Database, userId: string): Promise<s
   // double-tap this exists to absorb. Sequenced, the group row is guaranteed
   // present before the membership insert.
 
-  // Idempotent on the groups PK and on UNIQUE(invite_code).
+  // Idempotent on the groups PK and on UNIQUE(invite_code). Conditional on the
+  // account because an access token stays valid for a while after deletion, and
+  // the membership insert would fail only once the group row existed.
   await db
-    .prepare("INSERT OR IGNORE INTO groups (id, name, invite_code, created_at) VALUES (?, ?, ?, ?)")
-    .bind(groupId, SOLO_GROUP_NAME, inviteCode, now)
+    .prepare(
+      `INSERT OR IGNORE INTO groups (id, name, invite_code, created_at)
+       SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`
+    )
+    .bind(groupId, SOLO_GROUP_NAME, inviteCode, now, userId)
     .run();
 
   // The authoritative id, whether this call inserted it or another did. A null
@@ -101,10 +106,9 @@ export async function createMovieSession(
   const memberIds = memberRows.map((row) => row.user_id);
 
   if (!memberIds.includes(args.userId)) throw new NotGroupMemberError();
+  // Read only for the ids in memberIds, so a flag for anyone else does nothing:
+  // the form may have been opened before that person left.
   const flags = args.memberFlags ?? {};
-  for (const flaggedId of Object.keys(flags)) {
-    if (!memberIds.includes(flaggedId)) throw new NotGroupMemberError();
-  }
 
   const sessionId = crypto.randomUUID();
   const now = new Date().toISOString();
@@ -146,40 +150,27 @@ const toRoundNumber = (rows: unknown[]): number => {
   return (row?.count ?? 0) + 1;
 };
 
-/** Count of matching calls made this calendar month (UTC), across all sessions. */
-const matchesThisMonthStatement = (db: D1Database) =>
-  db.prepare(
-    "SELECT COUNT(*) as count FROM recommendations WHERE created_at >= strftime('%Y-%m-01T00:00:00Z', 'now')"
-  );
-
-const toMatchesThisMonth = (rows: unknown[]): number => {
-  const [row] = rows as { count: number }[];
-  return row?.count ?? 0;
-};
-
 /**
- * Every tmdb id this session has actually recommended, across all prior rounds.
- * A client may only keep or reject a film the session showed it, so this is the
- * provenance set the match route intersects its kept/removed lists against.
+ * The tmdb ids each prior round recommended, newest round first and in rank
+ * order within a round. A client may only keep or reject a film the session
+ * showed it, so this is the provenance the match route checks its kept/removed
+ * lists against; it is also what the prompt is told has been shown already.
  */
-const recommendedTmdbIdsStatement = (db: D1Database, sessionId: string) =>
-  db.prepare("SELECT ai_response FROM recommendations WHERE session_id = ?").bind(sessionId);
+const shownRoundsStatement = (db: D1Database, sessionId: string) =>
+  db
+    .prepare("SELECT ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC, created_at DESC")
+    .bind(sessionId);
 
-const toRecommendedTmdbIds = (rows: unknown[]): Set<number> => {
-  const ids = new Set<number>();
-  for (const row of rows as { ai_response: string }[]) {
+const toShownRounds = (rows: unknown[]): number[][] =>
+  (rows as { ai_response: string }[]).map((row) => {
     const parsed = parseJsonColumn<MatchingResponse | null>(row.ai_response, null);
     // The column's shape is enforced on the write path and by the session GET,
     // and this is neither. A row that reached D1 outside those guards can hold
-    // anything, and `for...of` over a non-iterable throws out of the whole
+    // anything, and `map` on a non-array throws out of the whole
     // match request — the round the session GET already degrades past.
-    if (!Array.isArray(parsed?.recommendations)) continue;
-    for (const rec of parsed.recommendations) {
-      if (Number.isInteger(rec?.tmdbId)) ids.add(rec.tmdbId);
-    }
-  }
-  return ids;
-};
+    if (!Array.isArray(parsed?.recommendations)) return [];
+    return parsed.recommendations.map((rec) => rec?.tmdbId).filter((id) => Number.isInteger(id));
+  });
 
 /**
  * Union of removed tmdb ids across every prior round of the session, deduped,
@@ -188,7 +179,7 @@ const toRecommendedTmdbIds = (rows: unknown[]): Set<number> => {
  */
 const accumulatedRemovedIdsStatement = (db: D1Database, sessionId: string) =>
   db
-    .prepare("SELECT removed_tmdb_ids FROM recommendations WHERE session_id = ? ORDER BY round_number DESC")
+    .prepare("SELECT removed_tmdb_ids FROM recommendations WHERE session_id = ? ORDER BY round_number DESC, created_at DESC")
     .bind(sessionId);
 
 const toAccumulatedRemovedIds = (rows: unknown[]): number[] => {
@@ -277,10 +268,13 @@ export interface SessionMemberProfile {
 }
 
 /**
- * Session members with their saved profiles, for prompt building only (never
- * serialized to API responses — it carries every member's rough-day flag).
- * Members whose user row is gone (deleted accounts) are skipped: they can no
- * longer contribute preferences.
+ * The people a new round is about, with their saved profiles, for prompt
+ * building only (never serialized to API responses — it carries every member's
+ * rough-day flag). That is the session's members who are still in its group:
+ * someone who left agreed to share the evenings they were there for, not a
+ * fresh reading of whatever their profile says now. Members whose user row is
+ * gone (deleted accounts) are skipped: they can no longer contribute
+ * preferences.
  */
 const sessionMembersStatement = (db: D1Database, sessionId: string) =>
   db
@@ -288,6 +282,8 @@ const sessionMembersStatement = (db: D1Database, sessionId: string) =>
       `SELECT sm.user_id, sm.rough_day, u.name,
               p.comfort_titles, p.watchlist, p.vibes, p.dealbreakers, p.streaming_services
        FROM session_members sm
+       JOIN movie_sessions ms ON ms.id = sm.session_id
+       JOIN group_members gm ON gm.group_id = ms.group_id AND gm.user_id = sm.user_id
        JOIN users u ON u.id = sm.user_id
        LEFT JOIN profiles p ON p.user_id = sm.user_id
        WHERE sm.session_id = ?`
@@ -319,17 +315,16 @@ const toSessionMembers = (rows: unknown[]): SessionMemberProfile[] =>
 
 export interface MatchRoundContext {
   round: number;
-  matchesThisMonth: number;
-  recommendedTmdbIds: Set<number>;
+  shownRounds: number[][];
   members: SessionMemberProfile[];
   accumulatedRemovedIds: number[];
 }
 
 /**
  * Everything a matching round must read before it can build a prompt, in one
- * D1 round trip. None of these five reads consumes another's result — they are
- * keyed on the session id or on nothing at all — so awaiting them one at a time
- * bought five sequential network round trips for no ordering guarantee. SQL
+ * D1 round trip. None of these four reads consumes another's result — they are
+ * all keyed on the session id — so awaiting them one at a time would buy four
+ * sequential network round trips for no ordering guarantee. SQL
  * time here is microseconds; the round trips are the cost.
  *
  * `batch` rather than concurrent statements, for two reasons. D1 sends a batch
@@ -342,18 +337,16 @@ export async function getMatchRoundContext(
   db: D1Database,
   sessionId: string
 ): Promise<MatchRoundContext> {
-  const [round, month, recommended, members, removed] = await db.batch([
+  const [round, shown, members, removed] = await db.batch([
     roundNumberStatement(db, sessionId),
-    matchesThisMonthStatement(db),
-    recommendedTmdbIdsStatement(db, sessionId),
+    shownRoundsStatement(db, sessionId),
     sessionMembersStatement(db, sessionId),
     accumulatedRemovedIdsStatement(db, sessionId),
   ]);
 
   return {
     round: toRoundNumber(round.results),
-    matchesThisMonth: toMatchesThisMonth(month.results),
-    recommendedTmdbIds: toRecommendedTmdbIds(recommended.results),
+    shownRounds: toShownRounds(shown.results),
     members: toSessionMembers(members.results),
     accumulatedRemovedIds: toAccumulatedRemovedIds(removed.results),
   };
@@ -428,13 +421,25 @@ export interface InsertRecommendationArgs {
   candidateSnapshot: number[];
 }
 
-/** Persists one matching round's full record for history and the Sonnet/Opus A/B. */
-export async function insertRecommendation(db: D1Database, args: InsertRecommendationArgs): Promise<void> {
-  await db
+/**
+ * Persists one matching round's full record for history and the Sonnet/Opus A/B.
+ * Returns false, storing nothing, when someone in the taste map no longer has an
+ * account: a round takes long enough for that to happen, and by the time it
+ * lands the deletion has already scrubbed every round it could see.
+ */
+export async function insertRecommendation(
+  db: D1Database,
+  args: InsertRecommendationArgs
+): Promise<boolean> {
+  const memberIds = args.aiResponse.tasteMap.members.map((member) => member.userId);
+  const { meta } = await db
     .prepare(
       `INSERT INTO recommendations (id, session_id, round_number, ai_response, kept_tmdb_ids, removed_tmdb_ids,
          steering_feedback, model, prompt_version, candidate_snapshot, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM json_each(?) member WHERE member.value NOT IN (SELECT id FROM users)
+       )`
     )
     .bind(
       crypto.randomUUID(),
@@ -447,7 +452,9 @@ export async function insertRecommendation(db: D1Database, args: InsertRecommend
       MATCHING_MODEL,
       PROMPT_VERSION,
       JSON.stringify(args.candidateSnapshot),
-      new Date().toISOString()
+      new Date().toISOString(),
+      JSON.stringify(memberIds)
     )
     .run();
+  return meta.changes === 1;
 }
