@@ -7,7 +7,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
 import { recordStatements } from "@/test/statement-recorder";
 import { D1_IN_CHUNK_SIZE } from "@/lib/db";
-import { createJWT } from "@/lib/auth";
+import { createJWT, sha256 } from "@/lib/auth";
 
 vi.mock("@opennextjs/cloudflare", () => ({
   getCloudflareContext: vi.fn(),
@@ -271,6 +271,57 @@ describe("/api/user/profile", () => {
     // the weekly refresh picks its candidates off the attempt stamp — a NULL
     // here makes a title fetched seconds ago immediately due for re-fetching.
     expect(row?.last_refresh_attempt_at).toBe(row?.last_refreshed_at);
+  });
+
+  it("PUT leaves the refresh token usable while a slow save is still running", async () => {
+    // A rotated cookie travels only in the response, so rotating here would leave
+    // the browser holding a spent token for as long as TMDB takes to answer.
+    vi.useFakeTimers();
+    try {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+      await seedUser(db, "u1", "Sam");
+      await db
+        .prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, 'u1', ?, ?)")
+        .bind(await sha256("refresh"), new Date(Date.now() + 86400000).toISOString(), new Date().toISOString())
+        .run();
+
+      let answerTmdb = () => {};
+      const tmdbAsked = new Promise<void>((asked) => {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(() => {
+            asked();
+            return new Promise<Response>((resolve) => {
+              answerTmdb = () => resolve(new Response(JSON.stringify(tmdbDetail(42, "Slow Movie"))));
+            });
+          })
+        );
+      });
+
+      const { GET, PUT } = await import("./route");
+      const saving = PUT(
+        new NextRequest("https://example.com/api/user/profile", {
+          method: "PUT",
+          headers: { cookie: "mn-refresh=refresh", "content-type": "application/json" },
+          body: JSON.stringify(validBody({ comfortTitles: [42] })),
+        })
+      );
+      await tmdbAsked;
+      vi.advanceTimersByTime(31_000);
+
+      const meanwhile = await GET(
+        new NextRequest("https://example.com/api/user/profile", { headers: { cookie: "mn-refresh=refresh" } })
+      );
+      expect(meanwhile.status).toBe(200);
+
+      answerTmdb();
+      const saved = await saving;
+      expect(saved.status).toBe(200);
+      expect(saved.headers.getSetCookie()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("PUT enriches a whole list's worth of unknown ids in one save", async () => {

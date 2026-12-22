@@ -832,6 +832,73 @@ describe("authenticateRequest", () => {
   });
 });
 
+describe("authenticateRequest with rotate: false", () => {
+  const secret = "test-secret-that-is-at-least-32-chars-long";
+  const refreshToken = "valid-refresh-token";
+
+  /** Signs u1 in with `refreshToken` and authenticates a request carrying only that. */
+  async function authenticateWithout(
+    rotation: { expiresAt?: string; rotatedAt?: string } | "no session"
+  ) {
+    const { authenticateRequest, sha256 } = await import("./auth");
+    const db = createFakeD1(loadMigration());
+    await seedUser(db);
+    const tokenHash = await sha256(refreshToken);
+    if (rotation !== "no session") await seedSession(db, { tokenHash, ...rotation });
+    const result = await authenticateRequest(
+      makeRequest({ "mn-refresh": refreshToken }),
+      db,
+      secret,
+      { rotate: false }
+    );
+    return { result, rows: (await sessionRows(db, "u1")).results, tokenHash };
+  }
+
+  it("authenticates a live refresh token without spending it or setting cookies", async () => {
+    const { result, rows, tokenHash } = await authenticateWithout({});
+
+    expect(result.user).toEqual({ userId: "u1", email: "a@b.com" });
+    expect(result.headers.has("Set-Cookie")).toBe(false);
+    expect(rows.map((row) => row.token_hash)).toEqual([tokenHash]);
+    expect(rows[0].rotated_at).toBeNull();
+  });
+
+  it("accepts a spent token inside its grace window", async () => {
+    const { result } = await authenticateWithout({
+      rotatedAt: new Date(Date.now() - 10_000).toISOString(),
+    });
+    expect(result.user).toEqual({ userId: "u1", email: "a@b.com" });
+    expect(result.headers.has("Set-Cookie")).toBe(false);
+  });
+
+  it("refuses a spent token past its grace window", async () => {
+    const { result, rows } = await authenticateWithout({
+      rotatedAt: new Date(Date.now() - 31_000).toISOString(),
+    });
+    expect(result.user).toBeNull();
+    expect(result.headers.has("Set-Cookie")).toBe(false);
+    // The refusal came from the window, not from a missing row.
+    expect(rows).toHaveLength(1);
+  });
+
+  it("refuses an expired session, removes it and clears its cookies", async () => {
+    const { result, rows } = await authenticateWithout({
+      expiresAt: new Date(Date.now() - 1000).toISOString(),
+    });
+    expect(result.user).toBeNull();
+    expect(rows).toEqual([]);
+    const cleared = result.headers.getSetCookie();
+    expect(cleared).toHaveLength(2);
+    for (const cookie of cleared) expect(cookie).toContain("Max-Age=0");
+  });
+
+  it("refuses a token whose session was deleted", async () => {
+    const { result } = await authenticateWithout("no session");
+    expect(result.user).toBeNull();
+    expect(result.headers.has("Set-Cookie")).toBe(false);
+  });
+});
+
 describe("enforceSessionLimit", () => {
   /** Names a live session by its age rank, zero-padded so lexical order is age order. */
   const liveToken = (rank: number) => `live-${String(rank).padStart(2, "0")}`;

@@ -96,7 +96,8 @@ export async function GET(request: NextRequest) {
 export async function PUT(request: NextRequest) {
   const { env } = await getCloudflareContext();
   const db = env.DB;
-  const { user, headers } = await authenticateRequest(request, db, env.JWT_SECRET);
+  // Enriching unknown titles can outlast the rotation grace window.
+  const { user, headers } = await authenticateRequest(request, db, env.JWT_SECRET, { rotate: false });
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
   }
