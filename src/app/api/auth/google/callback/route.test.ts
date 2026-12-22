@@ -98,4 +98,31 @@ describe("GET /api/auth/google/callback", () => {
       }
     );
   });
+
+  describe("the state cookie", () => {
+    it("ignores a state smuggled in through an encoded returnTo", async () => {
+      // Decoded once this is a path holding %22 sequences. Decoded twice it closes
+      // the JSON string and appends a second "state" key, which wins.
+      const { cookie } = await begin("/%2522%252C%2522state%2522%253A%2522KNOWN");
+      stubGoogleSignIn();
+
+      const response = await callback({ state: "KNOWN", code: "auth-code" }, cookie);
+
+      expect(locationOf(response).searchParams.get("error")).toBe("state_mismatch");
+      expect(response.headers.getSetCookie().join()).not.toContain("mn-refresh=");
+      expect((await db.prepare("SELECT token_hash FROM sessions").all()).results).toEqual([]);
+    });
+
+    it("brings a returnTo holding encoded characters back unchanged", async () => {
+      stubGoogleSignIn();
+      const returnTo = "/quick?group=a%20b%26c&note=%22100%25%22";
+      const { cookie, state } = await begin(encodeURIComponent(returnTo));
+
+      const location = locationOf(await callback({ state, code: "auth-code" }, cookie));
+
+      expect(location.pathname).toBe("/quick");
+      expect(location.searchParams.get("group")).toBe("a b&c");
+      expect(location.searchParams.get("note")).toBe('"100%"');
+    });
+  });
 });

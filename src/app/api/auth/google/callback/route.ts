@@ -17,6 +17,8 @@ export async function GET(request: NextRequest) {
   const { env } = await getCloudflareContext();
   const db = env.DB as D1Database;
 
+  // request.cookies has already percent-decoded these. Decoding the state again would
+  // let an encoded quote in returnTo close its JSON string and add a second "state" key.
   const stateCookie = request.cookies.get("mn-oauth-state")?.value;
   const codeVerifier = request.cookies.get("mn-oauth-verifier")?.value;
 
@@ -24,7 +26,7 @@ export async function GET(request: NextRequest) {
   let returnTo = "/";
   if (stateCookie) {
     try {
-      const parsed = JSON.parse(decodeURIComponent(stateCookie));
+      const parsed = JSON.parse(stateCookie);
       returnTo = validateReturnTo(parsed.returnTo);
     } catch {
       // If cookie is malformed, fall back to /
@@ -57,7 +59,7 @@ export async function GET(request: NextRequest) {
   // Validate state matches
   let expectedState: string;
   try {
-    const parsed = JSON.parse(decodeURIComponent(stateCookie));
+    const parsed = JSON.parse(stateCookie);
     expectedState = parsed.state;
     returnTo = validateReturnTo(parsed.returnTo);
   } catch {
