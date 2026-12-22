@@ -31,11 +31,11 @@ function inviteLink(code: string): string {
 /**
  * Reads the invite code out of whatever the user pasted. The card next to this
  * field shows a full URL beside a Copy button, so pasting the link is the likely
- * first attempt; the code is its last path segment. Case is never normalized —
- * invite codes are case-sensitive.
+ * first attempt; the code is its last path segment, before any query or fragment
+ * the address bar added. Case is never normalized — invite codes are case-sensitive.
  */
 function inviteCodeFrom(input: string): string {
-  const trimmed = input.trim().replace(/\/+$/, "");
+  const trimmed = input.trim().replace(/[?#].*$/, "").replace(/\/+$/, "");
   return trimmed.slice(trimmed.lastIndexOf("/") + 1);
 }
 

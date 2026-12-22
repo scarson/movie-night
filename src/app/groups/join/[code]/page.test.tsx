@@ -130,14 +130,16 @@ describe("Join by invite page", () => {
     expect(screen.getByRole("button", { name: /join this group/i })).toBeDefined();
   });
 
-  it("offers somewhere to go when the code will never work", async () => {
-    stubApi({
-      signedIn: true,
-      join: { status: 404, body: { error: "That code didn't match a group" } },
-    });
+  it.each([
+    ["matches no group", 404, "That code didn't match a group"],
+    // A link a chat app cut short: the route refuses it on shape alone.
+    ["is malformed", 400, "Invalid invite code format"],
+  ])("offers somewhere to go when the code %s", async (_label, status, message) => {
+    stubApi({ signedIn: true, join: { status, body: { error: message } } });
     await renderJoin();
     fireEvent.click(await screen.findByRole("button", { name: /join this group/i }));
-    await screen.findByText("That code didn't match a group");
+    await screen.findByText(message);
+    expect(screen.getByText(/check the link/i)).toBeTruthy();
 
     // An invite that doesn't resolve is where the app's second-ever user lands.
     // Retrying the same code is the one thing that cannot help them.

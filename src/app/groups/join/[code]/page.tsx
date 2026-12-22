@@ -49,11 +49,12 @@ export default function JoinPage({
       if (res.ok && body.id && body.name) {
         setJoined({ id: body.id, name: body.name });
       } else {
-        // 404 is the only answer about the code; 403 is about this account.
-        // A 429 or a 5xx says nothing about either and may well work next time.
+        // Two answers are about the code itself: 400, it is the wrong shape for
+        // one, and 404, it matches no group. A 429 or a 5xx says nothing about
+        // it and may well work next time.
         setError({
           message: body.error ?? "Couldn't join right now — try again.",
-          terminal: res.status === 404 || res.status === 403,
+          terminal: res.status === 400 || res.status === 404,
         });
       }
     } catch {

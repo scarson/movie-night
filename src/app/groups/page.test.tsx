@@ -236,9 +236,14 @@ describe("Groups page", () => {
     expect(await screen.findByText("Sunday Nights")).toBeDefined();
   });
 
-  it("accepts a pasted invite link, not just the bare code", async () => {
+  it.each([
     // The card shows a full URL next to a Copy button, so pasting the whole
     // link into the code field is the likely first attempt.
+    "https://movienight.example/groups/join/aB23cdEF",
+    // What the address bar holds after signing in through an invite.
+    "https://movienight.example/groups/join/aB23cdEF?justSignedIn=true",
+    "https://movienight.example/groups/join/aB23cdEF/?next=/tonight#top",
+  ])("accepts a pasted invite link, not just the bare code: %s", async (pasted) => {
     const api = stubApi({
       groups: [],
       post: {
@@ -247,7 +252,7 @@ describe("Groups page", () => {
     });
     renderGroups();
     fireEvent.change(await screen.findByLabelText(/invite code/i), {
-      target: { value: "https://movienight.example/groups/join/aB23cdEF" },
+      target: { value: pasted },
     });
     fireEvent.click(screen.getByRole("button", { name: /^join group$/i }));
 
