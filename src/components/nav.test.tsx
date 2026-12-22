@@ -53,6 +53,19 @@ describe("Nav", () => {
     expect(await screen.findByText("Alice Chen")).toBeDefined();
   });
 
+  it("names the account button even when Google sent a blank name", async () => {
+    stubMe({
+      status: 200,
+      body: { userId: "u1", email: "a@example.com", name: " ", avatarUrl: "https://example.com/a.png" },
+    });
+    render(
+      <AuthProvider>
+        <Nav />
+      </AuthProvider>
+    );
+    expect(await screen.findByRole("button", { name: "You" })).toBeDefined();
+  });
+
   it("fetches /api/auth/me exactly once", async () => {
     const fetchStub = stubMe({ status: 401, body: { error: "Unauthorized" } });
     render(

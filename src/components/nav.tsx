@@ -43,6 +43,8 @@ export function Nav() {
     setSignOutError(await signOut());
   };
 
+  const displayName = user?.name.trim() || "You";
+
   return (
     <>
       <header className="mx-auto flex h-16 w-full max-w-[680px] items-center justify-between px-md">
@@ -76,10 +78,10 @@ export function Nav() {
                   aria-hidden="true"
                   className="flex h-7 w-7 items-center justify-center rounded-pill bg-charcoal text-sm text-ash"
                 >
-                  {user.name.charAt(0)}
+                  {displayName.charAt(0)}
                 </span>
               )}
-              {user.name}
+              {displayName}
             </button>
             {menuOpen && (
               <div
