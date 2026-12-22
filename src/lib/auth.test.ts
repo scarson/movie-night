@@ -245,6 +245,26 @@ describe("validateReturnTo", () => {
     expect(validateReturnTo("/path\\with\\backslash")).toBe("/");
   });
 
+  // The URL parser deletes tab, LF and CR, and collapses "/./", so what a prefix
+  // check sees is not what a redirect resolves to. Resolve, then compare origins.
+  it.each([
+    ["a tab", "/\t/evil.example"],
+    ["a line feed", "/\n/evil.example"],
+    ["a carriage return", "/\r/evil.example"],
+    ["a dot segment that normalises to a leading //", "/.//evil.example"],
+    ["a parent segment that normalises to a leading //", "/x/..//evil.example"],
+  ])("never resolves off the request's origin: %s", async (_label, returnTo) => {
+    const { validateReturnTo } = await import("./auth");
+    const accepted = validateReturnTo(returnTo);
+    expect(accepted).toBe("/");
+    expect(new URL(accepted, "https://app.example").origin).toBe("https://app.example");
+  });
+
+  it("keeps the query and fragment of an in-app path", async () => {
+    const { validateReturnTo } = await import("./auth");
+    expect(validateReturnTo("/quick?group=g%201&x=%22#top")).toBe("/quick?group=g%201&x=%22#top");
+  });
+
   it("returns / for null", async () => {
     const { validateReturnTo } = await import("./auth");
     expect(validateReturnTo(null)).toBe("/");

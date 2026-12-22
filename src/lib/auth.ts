@@ -64,7 +64,16 @@ export async function verifyJWT(
 /** Re-export decodeJwt for use in OAuth callback (decodes Google's ID token without verification). */
 export { decodeJwt };
 
-/** Validate a returnTo URL to prevent open redirects. Must start with / but not //. No backslashes. */
+/** Never a real host: a returnTo that resolves anywhere else has left the app. */
+const RETURN_TO_BASE = "https://internal.invalid";
+
+/**
+ * Reduces a returnTo to an in-app path, or "/" if it could lead off the app's
+ * origin. The verdict is on what the URL parser resolves, not on the string: the
+ * parser deletes tab, LF and CR, so "/<tab>/evil.com" has a harmless-looking
+ * prefix and resolves to evil.com. The last check covers dot segments, where
+ * "/.//evil.com" stays on the origin but normalises to a protocol-relative path.
+ */
 export function validateReturnTo(returnTo: string | null): string {
   if (
     !returnTo ||
@@ -74,7 +83,15 @@ export function validateReturnTo(returnTo: string | null): string {
   ) {
     return "/";
   }
-  return returnTo;
+  let url: URL;
+  try {
+    url = new URL(returnTo, RETURN_TO_BASE);
+  } catch {
+    return "/";
+  }
+  if (url.origin !== RETURN_TO_BASE) return "/";
+  const path = url.pathname + url.search + url.hash;
+  return path.startsWith("//") ? "/" : path;
 }
 
 // ── Session lifecycle ────────────────────────────────────────
