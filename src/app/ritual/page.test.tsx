@@ -479,3 +479,28 @@ describe("the mood back-edge", () => {
     expect(screen.getByRole("button", { name: /back to the mood/i })).toBeTruthy();
   });
 });
+
+describe("a ritual that must not go on", () => {
+  it("stays on the profile step, with the reason, when the profile save fails", async () => {
+    stubApi({ put: { status: 500, body: { error: "Failed to save profile" } } });
+    await renderRitual();
+
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+
+    expect((await screen.findByRole("alert")).textContent).toContain("Failed to save profile");
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("What do you love?");
+  });
+
+  it("does not start as a solo night when the group could not be loaded", async () => {
+    search = "group=g1";
+    stubApi({ group: { status: 500, body: { error: "Failed to load group" } } });
+    render(
+      <AuthProvider>
+        <Ritual />
+      </AuthProvider>
+    );
+
+    expect((await screen.findByRole("alert")).textContent).toContain("couldn't load that group");
+    expect(screen.queryByRole("button", { name: /continue/i })).toBeNull();
+  });
+});
