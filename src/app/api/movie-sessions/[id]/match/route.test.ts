@@ -368,36 +368,70 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     expect(create).not.toHaveBeenCalled();
   });
 
-  it("rejects with 429 monthly_cap when the monthly recommendation count hits MONTHLY_MATCH_LIMIT", async () => {
+  describe("the global monthly cap", () => {
+    it("counts rounds that were paid for and failed, across every session", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "1"), ctx: {} } as never);
+      const sessionId = await setup(db);
+      const { sessionId: otherSession } = await createMovieSession(db, {
+        userId: "u2",
+        groupId: "grp1",
+        moodVibes: [],
+        moodText: "",
+        discoverNew: false,
+        isQuickMatch: false,
+        roughDay: false,
+      });
+      const create = stubAnthropic([modelReply(validResponse([27205, 155]))]);
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+      const first = await postMatch(otherSession, "u2");
+      const second = await postMatch(sessionId, "u1");
+      logSpy.mockRestore();
+
+      expect((await first.json<Record<string, string>>()).kind).toBe("thin_results");
+      expect(second.status).toBe(429);
+      expect((await second.json<Record<string, string>>()).kind).toBe("monthly_cap");
+      expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it("is not drawn down by someone already over their own daily limit", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "1"), ctx: {} } as never);
+      const sessionId = await setup(db);
+      stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+      for (let i = 0; i < 30; i++) {
+        await db
+          .prepare("INSERT INTO rate_limit_log (scope, key, at) VALUES ('match', 'u1', ?)")
+          .bind(new Date().toISOString())
+          .run();
+      }
+
+      expect((await postMatch(sessionId, "u1")).status).toBe(429);
+      const other = await postMatch(sessionId, "u2");
+      logSpy.mockRestore();
+
+      expect(other.status).toBe(200);
+    });
+  });
+
+  it("answers thin_results without paying for a call when too few candidates remain", async () => {
+    // Three picks have to survive validation against the candidate list, so with
+    // fewer than three candidates no reply could succeed.
     const db = createFakeD1(loadMigration());
-    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db, "1"), ctx: {} } as never);
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     const sessionId = await setup(db);
-    // One row this month, in a DIFFERENT session — the cap is global.
-    const { sessionId: otherSession } = await createMovieSession(db, {
-      userId: "u1",
-      groupId: "grp1",
-      moodVibes: [],
-      moodText: "",
-      discoverNew: false,
-      isQuickMatch: false,
-      roughDay: false,
-    });
-    await insertRecommendation(db, {
-      sessionId: otherSession,
-      roundNumber: 1,
-      aiResponse: validResponse([27205, 155, 603]),
-      keptTmdbIds: [],
-      removedTmdbIds: [],
-      steeringFeedback: "",
-      candidateSnapshot: [],
-    });
-    const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+    await db.prepare("DELETE FROM titles WHERE tmdb_id NOT IN (27205, 155)").run();
+    const create = stubAnthropic([modelReply(validResponse([27205, 155]))]);
 
     const response = await postMatch(sessionId, "u1");
-    expect(response.status).toBe(429);
-    const body = await response.json<Record<string, string>>();
-    expect(body.kind).toBe("monthly_cap");
+
+    expect(response.status).toBe(502);
+    expect((await response.json<Record<string, string>>()).kind).toBe("thin_results");
     expect(create).not.toHaveBeenCalled();
+    const { results } = await db.prepare("SELECT * FROM rate_limit_log").all();
+    expect(results).toEqual([]);
   });
 
   describe("per-user daily match limit", () => {
@@ -1096,12 +1130,12 @@ describe("POST /api/movie-sessions/[id]/match", () => {
 
       expect(response.status).toBe(200);
       // The session lookup and the live-membership probe (which needs the
-      // session's group id), the five reads that depend on nothing but the
-      // session id, the per-user spend count, its record and its prune, the
-      // candidate pool, one title hydration for every name the prompt needs,
-      // the insert, and the response hydration.
-      expect(roundTrips).toHaveLength(10);
-      expect(Math.max(...roundTrips.map((trip) => trip.length))).toBe(5);
+      // session's group id), the four reads that depend on nothing but the
+      // session id, the candidate pool, one title hydration for every name the
+      // prompt needs, the per-user and the monthly claim with a prune each, the
+      // insert, and the response hydration.
+      expect(roundTrips).toHaveLength(11);
+      expect(Math.max(...roundTrips.map((trip) => trip.length))).toBe(4);
     });
 
     it("returns the same round, response and titles it did before the reads were collapsed", async () => {

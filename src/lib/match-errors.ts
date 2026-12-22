@@ -30,9 +30,9 @@ export const ERROR_FRAMING = new Map<string, ErrorFraming>([
   // The provider's own 429 — the one genuinely momentary member of the family.
   ["rate_limited", { heading: "Everyone picked tonight", retry: true }],
   // Not momentary, despite sharing a status code with the one above. The cap
-  // counts `recommendations` rows since the 1st of the UTC month, and a refusal
-  // writes no row, so the number a retry is measured against cannot move until
-  // the month rolls over or an operator raises the limit.
+  // counts rounds asked for since the 1st of the UTC month, so the number a
+  // retry is measured against cannot move until the month rolls over or an
+  // operator raises the limit.
   ["monthly_cap", { heading: "Everyone picked tonight", retry: false }],
   ["malformed", { heading: "That came back garbled", retry: true }],
   [

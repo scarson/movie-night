@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
 import { joinGroup } from "@/lib/groups";
-import { RATE_LIMITS, withinRateLimit, recordRateLimitHit } from "@/lib/rate-limit";
+import { RATE_LIMITS, claimRateLimitSlot } from "@/lib/rate-limit";
 
 const CODE_FORMAT = /^[2-9A-Za-z]{8}$/;
 
@@ -39,7 +39,9 @@ export async function POST(request: NextRequest) {
   }
 
   try {
-    const allowed = await withinRateLimit(db, RATE_LIMITS.groupJoin, user.userId);
+    // Claimed for every well-formatted code, whether or not it matches a real group —
+    // this is what rate-limits invite-code enumeration, not just successful joins.
+    const allowed = await claimRateLimitSlot(db, RATE_LIMITS.groupJoin, user.userId);
     if (!allowed) {
       const response = NextResponse.json(
         { error: "Too many join attempts — try again later" },
@@ -48,10 +50,6 @@ export async function POST(request: NextRequest) {
       headers.forEach((value, key) => response.headers.append(key, value));
       return response;
     }
-
-    // Logged for every well-formatted code, whether or not it matches a real group —
-    // this is what rate-limits invite-code enumeration, not just successful joins.
-    await recordRateLimitHit(db, RATE_LIMITS.groupJoin, user.userId);
 
     const group = await joinGroup(db, user.userId, code);
     if (!group) {

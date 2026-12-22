@@ -8,7 +8,7 @@ export interface RateLimitRule {
   readonly scope: string;
   /** Hits allowed within the window before the rule refuses. */
   readonly max: number;
-  /** SQLite datetime modifier bounding the window, e.g. "-10 minutes". */
+  /** SQLite datetime modifier giving the window's start, e.g. "-10 minutes". */
   readonly window: string;
 }
 
@@ -66,46 +66,43 @@ export const RATE_LIMITS = {
 } as const satisfies Record<string, RateLimitRule>;
 
 /**
- * True when `key` has fewer than `rule.max` hits recorded inside the window.
- *
- * Check-then-act: a caller racing itself can slip one extra operation past the
- * ceiling. Accepted deliberately — the blast radius is a single extra request's
- * cost, and no locking is worth that.
+ * The whole app's allowance of matching rounds for the calendar month (UTC).
+ * Counted here, when a round is asked for, rather than from stored
+ * recommendations: a round that comes back unusable is billed and stores
+ * nothing. `max` is a parameter because MONTHLY_MATCH_LIMIT sets it; 0 refuses
+ * every round.
  */
-export async function withinRateLimit(
+export function monthlyMatchLimit(max: number): RateLimitRule {
+  return { scope: "match_month", max, window: "start of month" };
+}
+
+/**
+ * Takes one of the key's `rule.max` slots in the window, or returns false when
+ * none is left. The count and the insert are one statement, so requests that
+ * arrive together cannot all read the same count and all be let through.
+ */
+export async function claimRateLimitSlot(
   db: D1Database,
   rule: RateLimitRule,
   key: string
 ): Promise<boolean> {
-  const row = await db
+  const { meta } = await db
     .prepare(
       // rule.window is a module constant, never request data.
-      `SELECT COUNT(*) as count FROM rate_limit_log
-       WHERE scope = ? AND key = ? AND at >= ${sqliteIsoNow(rule.window)}`
+      `INSERT INTO rate_limit_log (scope, key, at)
+       SELECT ?, ?, ?
+       WHERE (SELECT COUNT(*) FROM rate_limit_log
+              WHERE scope = ? AND key = ? AND at >= ${sqliteIsoNow(rule.window)}) < ?`
     )
-    .bind(rule.scope, key)
-    .first<{ count: number }>();
-
-  return (row?.count ?? 0) < rule.max;
-}
-
-/** Records one hit against `key`, counted by withinRateLimit until it ages out. */
-export async function recordRateLimitHit(
-  db: D1Database,
-  rule: RateLimitRule,
-  key: string
-): Promise<void> {
-  await db
-    .prepare("INSERT INTO rate_limit_log (scope, key, at) VALUES (?, ?, ?)")
-    .bind(rule.scope, key, new Date().toISOString())
+    .bind(rule.scope, key, new Date().toISOString(), rule.scope, key, rule.max)
     .run();
+  if (meta.changes !== 1) return false;
 
   // Housekeeping only, and deliberately NOT batched with the insert above: D1's
-  // batch() is a transaction, so a failed prune would roll back the rate-limit
-  // record while the caller proceeds with the operation anyway. Scoped to
-  // (scope, key) so it uses idx_rate_limit_scope_key and so rules with
+  // batch() is a transaction, so a failed prune would take the claim with it.
+  // Scoped to (scope, key) so it uses idx_rate_limit_scope_key and so rules with
   // different windows never delete each other's rows. Rows older than the
-  // window are already invisible to withinRateLimit; this discards the only
+  // window are already invisible to the count; this discards the only
   // record of abuse outside the window, which nothing reads today.
   try {
     await db
@@ -116,6 +113,7 @@ export async function recordRateLimitHit(
       .bind(rule.scope, key)
       .run();
   } catch {
-    // A failed prune must never fail a rate-limit record.
+    // A failed prune must never fail a claim that already landed.
   }
+  return true;
 }

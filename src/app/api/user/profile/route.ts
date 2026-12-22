@@ -5,7 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
 import { chunk, D1_IN_CHUNK_SIZE, parseJsonColumn } from "@/lib/db";
-import { RATE_LIMITS, withinRateLimit, recordRateLimitHit } from "@/lib/rate-limit";
+import { RATE_LIMITS, claimRateLimitSlot } from "@/lib/rate-limit";
 import { fetchMovieDetail, detailToTitle, detailToEnrichment, TmdbError } from "@/lib/tmdb";
 import type { ProfileRow } from "@/types/db";
 import type { SkippedTitle } from "@/types/profile";
@@ -123,7 +123,7 @@ export async function PUT(request: NextRequest) {
     // how many saves. Checked after validation so a request we reject for free
     // never spends a slot, and before the enrichment loop so a refused save
     // costs one indexed count instead of 50 sequential fetches.
-    if (!(await withinRateLimit(db, RATE_LIMITS.profileSave, user.userId))) {
+    if (!(await claimRateLimitSlot(db, RATE_LIMITS.profileSave, user.userId))) {
       return withAuthHeaders(
         NextResponse.json(
           { error: "You're saving faster than we can keep up — give it a minute" },
@@ -132,7 +132,6 @@ export async function PUT(request: NextRequest) {
         headers
       );
     }
-    await recordRateLimitHit(db, RATE_LIMITS.profileSave, user.userId);
 
     // Enrich any referenced tmdb id we don't have yet, so candidates and
     // posters always resolve from D1.

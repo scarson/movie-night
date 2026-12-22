@@ -32,7 +32,7 @@ const MAX_REMOVED_TITLE_ENTRIES = 100;
 const MAX_TAG_LIST_ENTRIES = 30;
 const CANDIDATE_POOL_SIZE = 250;
 const CANDIDATE_CAP = 200;
-const MIN_SURVIVING_RECOMMENDATIONS = 3;
+export const MIN_SURVIVING_RECOMMENDATIONS = 3;
 
 // ── Error taxonomy ───────────────────────────────────────────
 

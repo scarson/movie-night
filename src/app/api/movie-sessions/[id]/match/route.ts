@@ -8,11 +8,12 @@ import {
   runMatching,
   selectCandidates,
   MatchingError,
+  MIN_SURVIVING_RECOMMENDATIONS,
   PROMPT_VERSION,
   type MatchingErrorKind,
 } from "@/lib/matching";
 import { isGroupMember } from "@/lib/groups";
-import { RATE_LIMITS, withinRateLimit, recordRateLimitHit } from "@/lib/rate-limit";
+import { RATE_LIMITS, claimRateLimitSlot, monthlyMatchLimit } from "@/lib/rate-limit";
 import {
   getSessionForMember,
   getMatchRoundContext,
@@ -109,7 +110,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       );
     }
 
-    const { round, matchesThisMonth, recommendedTmdbIds, members, accumulatedRemovedIds } =
+    const { round, recommendedTmdbIds, members, accumulatedRemovedIds } =
       await getMatchRoundContext(db, id);
 
     // Round limit. Plain SELECT-then-insert: the TOCTOU race is ACCEPTED per
@@ -123,38 +124,6 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         headers
       );
     }
-
-    // 0 is the kill switch, and it is falsy, so `|| DEFAULT` would restore the
-    // full allowance at exactly the moment an operator meant to close it. A
-    // negative value is rejected for the mirror-image reason: `count >= -1` is
-    // always false, which reads as "unlimited" by accident.
-    const parsedLimit = Number.parseInt(env.MONTHLY_MATCH_LIMIT ?? "", 10);
-    const monthlyLimit =
-      Number.isNaN(parsedLimit) || parsedLimit < 0 ? DEFAULT_MONTHLY_MATCH_LIMIT : parsedLimit;
-    if (matchesThisMonth >= monthlyLimit) {
-      return withAuthHeaders(
-        NextResponse.json(
-          { error: "We're getting a lot of requests right now, try again later", kind: "monthly_cap" },
-          { status: 429 }
-        ),
-        headers
-      );
-    }
-
-    // The monthly cap is global, so on its own one account can spend everyone
-    // else's budget. This is the per-account share of it, and it is recorded
-    // here rather than after the model call: the round is billed the moment we
-    // ask, whether or not it comes back usable.
-    if (!(await withinRateLimit(db, RATE_LIMITS.match, user.userId))) {
-      return withAuthHeaders(
-        NextResponse.json(
-          { error: "You've run a lot of matches today — try again tomorrow", kind: "daily_limit" },
-          { status: 429 }
-        ),
-        headers
-      );
-    }
-    await recordRateLimitHit(db, RATE_LIMITS.match, user.userId);
 
     // A client may only keep or reject a film this session actually showed it.
     // Unrecognised ids are dropped rather than rejected: a stale second tab
@@ -188,6 +157,37 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     ]);
     const nameList = (ids: number[]) =>
       ids.filter((tmdbId) => titlesForNames[tmdbId] !== undefined).map((tmdbId) => titlesForNames[tmdbId].title);
+
+    if (candidates.length < MIN_SURVIVING_RECOMMENDATIONS) throw new MatchingError("thin_results");
+
+    // Both limits are claimed here, immediately before the call, because the
+    // round is billed the moment we ask, whether or not it comes back usable.
+    // The per-account one goes first: the monthly one is everybody's, and
+    // someone past their own share must not draw it down by retrying.
+    if (!(await claimRateLimitSlot(db, RATE_LIMITS.match, user.userId))) {
+      return withAuthHeaders(
+        NextResponse.json(
+          { error: "You've run a lot of matches today — try again tomorrow", kind: "daily_limit" },
+          { status: 429 }
+        ),
+        headers
+      );
+    }
+    // 0 is the kill switch, and it is falsy, so `|| DEFAULT` would restore the
+    // full allowance at exactly the moment an operator meant to close it. A
+    // negative value is a mistake rather than an instruction, so it falls back.
+    const parsedLimit = Number.parseInt(env.MONTHLY_MATCH_LIMIT ?? "", 10);
+    const monthlyLimit =
+      Number.isNaN(parsedLimit) || parsedLimit < 0 ? DEFAULT_MONTHLY_MATCH_LIMIT : parsedLimit;
+    if (!(await claimRateLimitSlot(db, monthlyMatchLimit(monthlyLimit), "all"))) {
+      return withAuthHeaders(
+        NextResponse.json(
+          { error: "We're getting a lot of requests right now, try again later", kind: "monthly_cap" },
+          { status: 429 }
+        ),
+        headers
+      );
+    }
 
     const response = await runMatching({
       env,

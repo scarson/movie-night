@@ -434,19 +434,6 @@ describe("round counting and accumulation", () => {
 
     expect((await getMatchRoundContext(db, sessionId)).accumulatedRemovedIds).toEqual([30, 31, 20, 21, 10, 11]);
   });
-
-  it("counts only matches created since the start of the current month", async () => {
-    const db = createFakeD1(loadMigration());
-    await seedUser(db, "u1", "Sam");
-    await seedGroupWithMembers(db, "grp1", ["u1"]);
-    const sessionId = await newSession(db);
-
-    await seedRecommendation(db, sessionId, 1, { createdAt: "2020-01-15T00:00:00.000Z" });
-    expect((await getMatchRoundContext(db, sessionId)).matchesThisMonth).toBe(0);
-
-    await seedRecommendation(db, sessionId, 2, { createdAt: new Date().toISOString() });
-    expect((await getMatchRoundContext(db, sessionId)).matchesThisMonth).toBe(1);
-  });
 });
 
 describe("getSessionForMember (rough-day privacy)", () => {
@@ -770,18 +757,6 @@ describe("recommendation indexes", () => {
       .bind(sessionId)
       .first<{ round_number: number }>();
     expect(latest?.round_number).toBe(3);
-  });
-
-  it("still counts only this month's matches", async () => {
-    const db = createFakeD1(schemaWithIndexes());
-    await seedUser(db, "u1", "Sam");
-    await seedGroupWithMembers(db, "grp1", ["u1"]);
-    const sessionId = await newSession(db);
-
-    await seedRecommendation(db, sessionId, 1, { createdAt: "2020-01-15T00:00:00.000Z" });
-    await seedRecommendation(db, sessionId, 2, { createdAt: new Date().toISOString() });
-
-    expect((await getMatchRoundContext(db, sessionId)).matchesThisMonth).toBe(1);
   });
 });
 

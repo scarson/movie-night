@@ -146,17 +146,6 @@ const toRoundNumber = (rows: unknown[]): number => {
   return (row?.count ?? 0) + 1;
 };
 
-/** Count of matching calls made this calendar month (UTC), across all sessions. */
-const matchesThisMonthStatement = (db: D1Database) =>
-  db.prepare(
-    "SELECT COUNT(*) as count FROM recommendations WHERE created_at >= strftime('%Y-%m-01T00:00:00Z', 'now')"
-  );
-
-const toMatchesThisMonth = (rows: unknown[]): number => {
-  const [row] = rows as { count: number }[];
-  return row?.count ?? 0;
-};
-
 /**
  * Every tmdb id this session has actually recommended, across all prior rounds.
  * A client may only keep or reject a film the session showed it, so this is the
@@ -324,7 +313,6 @@ const toSessionMembers = (rows: unknown[]): SessionMemberProfile[] =>
 
 export interface MatchRoundContext {
   round: number;
-  matchesThisMonth: number;
   recommendedTmdbIds: Set<number>;
   members: SessionMemberProfile[];
   accumulatedRemovedIds: number[];
@@ -332,9 +320,9 @@ export interface MatchRoundContext {
 
 /**
  * Everything a matching round must read before it can build a prompt, in one
- * D1 round trip. None of these five reads consumes another's result — they are
- * keyed on the session id or on nothing at all — so awaiting them one at a time
- * bought five sequential network round trips for no ordering guarantee. SQL
+ * D1 round trip. None of these four reads consumes another's result — they are
+ * all keyed on the session id — so awaiting them one at a time would buy four
+ * sequential network round trips for no ordering guarantee. SQL
  * time here is microseconds; the round trips are the cost.
  *
  * `batch` rather than concurrent statements, for two reasons. D1 sends a batch
@@ -347,9 +335,8 @@ export async function getMatchRoundContext(
   db: D1Database,
   sessionId: string
 ): Promise<MatchRoundContext> {
-  const [round, month, recommended, members, removed] = await db.batch([
+  const [round, recommended, members, removed] = await db.batch([
     roundNumberStatement(db, sessionId),
-    matchesThisMonthStatement(db),
     recommendedTmdbIdsStatement(db, sessionId),
     sessionMembersStatement(db, sessionId),
     accumulatedRemovedIdsStatement(db, sessionId),
@@ -357,7 +344,6 @@ export async function getMatchRoundContext(
 
   return {
     round: toRoundNumber(round.results),
-    matchesThisMonth: toMatchesThisMonth(month.results),
     recommendedTmdbIds: toRecommendedTmdbIds(recommended.results),
     members: toSessionMembers(members.results),
     accumulatedRemovedIds: toAccumulatedRemovedIds(removed.results),
