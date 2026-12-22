@@ -320,11 +320,11 @@ npx wrangler tail --format json | grep -E 'matching_call|cron_|provider_auth_fai
 ### Converted, and not yet converted
 
 `logEvent` is used by the auth routes (`auth_failed`, `logout_failed`), the
-profile save (`profile_titles_unavailable`) and `src/lib/cron-handler.ts` (`cron_started`, `cron_refresh`, `cron_failed`), which
-is reached from `worker.ts`. **Every other event above still
-builds its line with `JSON.stringify` by hand.** They already follow the shape,
-so nothing is broken — but they do not get the redaction guard or the field-type
-restriction. A follow-up should convert exactly these call sites:
+profile save (`profile_titles_unavailable`) and `src/lib/cron-handler.ts`
+(`cron_started`, `cron_refresh`, `cron_failed`), which is reached from
+`worker.ts`. **Every other event above still builds its line with
+`JSON.stringify` by hand.** They already follow the shape, so nothing is broken —
+but they do not get the redaction guard or the field-type restriction. A follow-up should convert exactly these call sites:
 
 | File | Line | Event |
 |---|---|---|
@@ -367,7 +367,10 @@ It checks three things and exits non-zero on any failure:
 Then, by hand:
 
 1. **`/` in a browser, signed out.** The landing page renders; the console is
-   clean.
+   clean. Its response headers include `content-security-policy: frame-ancestors
+   'none'`. If that is missing, so are the other headers in `next.config.ts`:
+   OpenNext applies them in the routing step `worker.ts` has to go through, and
+   no unit test can see that.
 2. **The cron trigger is live.** Cloudflare dashboard → the Worker → Triggers
    shows `0 9 * * 1`. Trigger changes take up to 15 minutes to propagate. There
    is no way to force a scheduled run in production; the first real evidence is
