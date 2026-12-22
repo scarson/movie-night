@@ -28,6 +28,42 @@ export function loadMigration(): string {
 export const D1_MAX_BOUND_PARAMS = 100;
 
 /**
+ * Cloudflare D1's hard limit on a LIKE or GLOB pattern, in bytes. node:sqlite's
+ * default is 50,000, so without this a search that builds its pattern from user
+ * input passes every test and fails in production once someone types a long
+ * title. Only LIKE is enforced; nothing here uses GLOB.
+ * See https://developers.cloudflare.com/d1/platform/limits/
+ */
+export const D1_MAX_LIKE_PATTERN_BYTES = 50;
+
+/** SQLite's own LIKE, on a connection of its own so the fakes can override theirs. */
+const builtinLike = new DatabaseSync(":memory:");
+const likeStatement = builtinLike.prepare("SELECT ? LIKE ? AS matched");
+const likeEscapeStatement = builtinLike.prepare("SELECT ? LIKE ? ESCAPE ? AS matched");
+
+/**
+ * Replaces the connection's LIKE operator, which SQLite evaluates as
+ * like(pattern, value[, escape]), with one that applies D1's pattern limit
+ * and leaves the matching to the built-in.
+ */
+function enforceLikePatternLimit(db: DatabaseSync): void {
+  db.function(
+    "like",
+    { deterministic: true, varargs: true },
+    (pattern: SQLInputValue, value: SQLInputValue, escape?: SQLInputValue) => {
+      if (Buffer.byteLength(String(pattern)) > D1_MAX_LIKE_PATTERN_BYTES) {
+        throw new Error("D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR");
+      }
+      const row =
+        escape === undefined
+          ? likeStatement.get(value, pattern)
+          : likeEscapeStatement.get(value, pattern, escape);
+      return (row as { matched: number | null }).matched;
+    }
+  );
+}
+
+/**
  * The database whose batch() is executing a statement, set only for the
  * synchronous part of that call. A statement reaches its own database through
  * any number of wrappers, so asking at execution finds a stray one that
@@ -97,6 +133,7 @@ class FakeD1PreparedStatement {
 export function createFakeD1(migrationSql: string): D1Database {
   const sqliteDb = new DatabaseSync(":memory:");
   sqliteDb.exec("PRAGMA foreign_keys = ON");
+  enforceLikePatternLimit(sqliteDb);
   sqliteDb.exec(migrationSql);
 
   // total_changes() is monotonic, so differencing it isolates one statement's

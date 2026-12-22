@@ -113,19 +113,19 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // Strip SQL LIKE wildcards BEFORE the length check so "%%"-style queries
-  // can't dump the catalog through the wildcard-only path.
-  const rawQuery = (params.get("q") ?? "").trim();
-  const query = rawQuery.replace(/[%_]/g, "");
+  const query = (params.get("q") ?? "").trim();
   if (query.length < MIN_QUERY_CHARS) {
     return withAuthHeaders(NextResponse.json({ results: [] }), headers);
   }
 
   try {
+    // instr() rather than LIKE: D1 rejects a LIKE pattern over 50 bytes, which a
+    // long title exceeds, and instr() has no wildcards to escape. lower() folds
+    // ASCII only, as LIKE does, so an accented letter must match in case.
     const { results: localRows } = await db
       .prepare(
         `SELECT tmdb_id, title, year, poster_path FROM titles
-         WHERE content_type = 'movie' AND title LIKE '%' || ? || '%' COLLATE NOCASE
+         WHERE content_type = 'movie' AND instr(lower(title), lower(?)) > 0
          ORDER BY popularity DESC LIMIT ?`
       )
       .bind(query, LOCAL_LIMIT)
