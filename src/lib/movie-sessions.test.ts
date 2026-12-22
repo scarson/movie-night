@@ -780,8 +780,8 @@ function roundWithRecommendations(tmdbIds: number[]): string {
   });
 }
 
-describe("recommended id provenance", () => {
-  it("unions the tmdb ids recommended across every prior round of the session", async () => {
+describe("rounds already shown", () => {
+  it("returns each prior round's ids in rank order, newest round first", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");
     await seedGroupWithMembers(db, "grp1", ["u1"]);
@@ -789,21 +789,19 @@ describe("recommended id provenance", () => {
     const otherSession = await newSession(db);
 
     await seedRawRound(db, sessionId, 1, roundWithRecommendations([1, 2]));
-    await seedRawRound(db, sessionId, 2, roundWithRecommendations([2, 3]));
+    await seedRawRound(db, sessionId, 2, roundWithRecommendations([3, 2]));
     await seedRawRound(db, otherSession, 1, roundWithRecommendations([99]));
 
-    const ids = (await getMatchRoundContext(db, sessionId)).recommendedTmdbIds;
-
-    expect([...ids].sort((a, b) => a - b)).toEqual([1, 2, 3]);
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[3, 2], [1, 2]]);
   });
 
-  it("returns an empty set for a session with no rounds", async () => {
+  it("returns nothing for a session with no rounds", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");
     await seedGroupWithMembers(db, "grp1", ["u1"]);
     const sessionId = await newSession(db);
 
-    expect((await getMatchRoundContext(db, sessionId)).recommendedTmdbIds).toEqual(new Set());
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([]);
   });
 
   it("skips a corrupt ai_response row and still returns the other rounds' ids", async () => {
@@ -815,9 +813,7 @@ describe("recommended id provenance", () => {
     await seedRawRound(db, sessionId, 1, "not json");
     await seedRawRound(db, sessionId, 2, roundWithRecommendations([7, 8]));
 
-    const ids = (await getMatchRoundContext(db, sessionId)).recommendedTmdbIds;
-
-    expect([...ids].sort((a, b) => a - b)).toEqual([7, 8]);
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[7, 8], []]);
   });
 
   it("ignores non-integer tmdb ids inside a stored round", async () => {
@@ -835,7 +831,7 @@ describe("recommended id provenance", () => {
       })
     );
 
-    expect((await getMatchRoundContext(db, sessionId)).recommendedTmdbIds).toEqual(new Set([42]));
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[42]]);
   });
 
   it("skips a round whose recommendations field is not an array", async () => {
@@ -847,8 +843,6 @@ describe("recommended id provenance", () => {
     await seedRawRound(db, sessionId, 1, JSON.stringify({ recommendations: 5 }));
     await seedRawRound(db, sessionId, 2, roundWithRecommendations([7, 8]));
 
-    const ids = (await getMatchRoundContext(db, sessionId)).recommendedTmdbIds;
-
-    expect([...ids].sort((a, b) => a - b)).toEqual([7, 8]);
+    expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[7, 8], []]);
   });
 });

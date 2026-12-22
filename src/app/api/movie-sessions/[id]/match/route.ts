@@ -110,7 +110,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       );
     }
 
-    const { round, recommendedTmdbIds, members, accumulatedRemovedIds } =
+    const { round, shownRounds, members, accumulatedRemovedIds } =
       await getMatchRoundContext(db, id);
 
     // Round limit. Plain SELECT-then-insert: the TOCTOU race is ACCEPTED per
@@ -128,8 +128,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // A client may only keep or reject a film this session actually showed it.
     // Unrecognised ids are dropped rather than rejected: a stale second tab
     // holding an older round's ids must not hard-fail the app's costliest path.
-    const acceptedKeptIds = keptTmdbIds.filter((tmdbId) => recommendedTmdbIds.has(tmdbId));
-    const acceptedRemovedIds = removedTmdbIds.filter((tmdbId) => recommendedTmdbIds.has(tmdbId));
+    const shownIds = new Set(shownRounds.flat());
+    const acceptedRemovedIds = removedTmdbIds.filter((tmdbId) => shownIds.has(tmdbId));
     if (acceptedRemovedIds.length !== removedTmdbIds.length) {
       console.log(
         JSON.stringify({
@@ -144,14 +144,22 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     // This round's removals lead: the prompt's exclusion list is capped from the
     // front, and the films the group just rejected are the ones it must name.
     const allRemovedIds = [...new Set([...acceptedRemovedIds, ...accumulatedRemovedIds])];
+    // Two people can hold the same results link a round apart. A rejection
+    // outlasts a heart from the older screen, or the prompt would order the
+    // same film both kept and excluded.
+    const acceptedKeptIds = keptTmdbIds.filter(
+      (tmdbId) => shownIds.has(tmdbId) && !allRemovedIds.includes(tmdbId)
+    );
+    const previousRoundIds = shownRounds[0] ?? [];
+    const earlierRoundIds = [...shownIds].filter((tmdbId) => !previousRoundIds.includes(tmdbId));
 
     const candidates = await selectCandidates(db, members, session.discoverNew, new Set(allRemovedIds));
-    // Every name the prompt spells out — the members' own lists, the kept picks
-    // and the exclusions — comes from one hydration of their union.
+    // Every name the prompt spells out — the members' own lists, and everything the
+    // session has shown — comes from one hydration of their union.
     const titlesForNames = await getTitlesMap(db, [
       ...new Set([
         ...members.flatMap((m) => [...m.comfortTitles, ...m.watchlist]),
-        ...acceptedKeptIds,
+        ...shownIds,
         ...allRemovedIds,
       ]),
     ]);
@@ -207,6 +215,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         discoverNew: session.discoverNew,
         keptTitles: formatTitleRefs(titlesForNames, acceptedKeptIds),
         removedTitles: formatTitleRefs(titlesForNames, allRemovedIds),
+        previousRoundTitles: formatTitleRefs(titlesForNames, previousRoundIds),
+        earlierRoundTitles: formatTitleRefs(titlesForNames, earlierRoundIds),
         steeringFeedback,
         candidates,
         // Of the people this round is about, not session.solo: that counts

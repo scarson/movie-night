@@ -77,6 +77,8 @@ function promptInput(overrides: Partial<MatchingPromptInput> = {}): MatchingProm
     discoverNew: false,
     keptTitles: [],
     removedTitles: [],
+    previousRoundTitles: [],
+    earlierRoundTitles: [],
     steeringFeedback: "",
     candidates: [candidate(1), candidate(2), candidate(3), candidate(4), candidate(5)],
     solo: false,
@@ -785,6 +787,48 @@ describe("buildMatchingPrompt", () => {
     expect(system).toContain("Inception (tmdbId 27205)");
     expect(system).toContain("Do NOT recommend");
     expect(system).toContain("The Room (tmdbId 17473)");
+  });
+
+  describe("what earlier rounds showed", () => {
+    const shown = {
+      previousRoundTitles: ["Heat (tmdbId 949)", "Ronin (tmdbId 8195)"],
+      earlierRoundTitles: ["Drive (tmdbId 64690)"],
+    };
+
+    it("lists the previous round in rank order, so feedback about it has something to refer to", () => {
+      const { system } = buildMatchingPrompt(
+        promptInput({ ...shown, steeringFeedback: "less like the second one" })
+      );
+
+      expect(system).toContain(
+        "- The previous round recommended, best match first: Heat (tmdbId 949), Ronin (tmdbId 8195)"
+      );
+      expect(system).toContain("- Rounds before that also showed: Drive (tmdbId 64690)");
+    });
+
+    it("asks for films they have not seen offered, without rejecting the ones they have", () => {
+      const { system } = buildMatchingPrompt(promptInput(shown));
+
+      expect(system).toContain("REFINEMENT ROUND");
+      expect(system).toContain("prefer movies not shown in any earlier round");
+      expect(system).not.toContain("Do NOT recommend any of these movies");
+    });
+
+    it("leaves out the earlier-rounds line when there was only one", () => {
+      const { system } = buildMatchingPrompt(promptInput({ ...shown, earlierRoundTitles: [] }));
+      expect(system).not.toContain("Rounds before that");
+    });
+  });
+
+  it("rules out dealbreakers absolutely, above any weighting", () => {
+    // Only genre tags TMDB knows are filtered in code. Mood tags, custom
+    // entries and the unmapped genres reach the model as a line in a member
+    // block, and this rule is all that gives that line force.
+    for (const input of [promptInput(), promptInput({ members: [member("Ana")], solo: true })]) {
+      const { system } = buildMatchingPrompt(input);
+      expect(system).toMatch(/- A dealbreaker is absolute\. Never recommend a movie that matches/);
+      expect(system).toMatch(/No preference weighting overrides a dealbreaker/);
+    }
   });
 
   it("omits the refinement note on round 1", () => {

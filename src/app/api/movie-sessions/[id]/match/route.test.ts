@@ -342,6 +342,61 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     expect(JSON.parse(row!.kept_tmdb_ids)).toEqual([27205]);
   });
 
+  it("tells the model what it already showed when nothing was rated", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const create = stubAnthropic([
+      modelReply(validResponse([27205, 155, 603])),
+      modelReply(validResponse([550, 680, 155])),
+      modelReply(validResponse([27205, 155, 603])),
+    ]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    for (let round = 1; round <= 3; round++) {
+      expect((await postMatch(sessionId, "u1")).status).toBe(200);
+    }
+    logSpy.mockRestore();
+
+    const [first, second, third] = create.mock.calls.map(
+      ([params]) => (params as { system: string }).system
+    );
+    expect(first).not.toContain("previous round");
+    expect(second).toContain(
+      "The previous round recommended, best match first: Inception (tmdbId 27205), The Dark Knight (tmdbId 155), The Matrix (tmdbId 603)"
+    );
+    // A film shown in both rounds is listed once, under the later one.
+    expect(third).toContain(
+      "The previous round recommended, best match first: Fight Club (tmdbId 550), Pulp Fiction (tmdbId 680), The Dark Knight (tmdbId 155)"
+    );
+    expect(third).toContain(
+      "Rounds before that also showed: Inception (tmdbId 27205), The Matrix (tmdbId 603)"
+    );
+  });
+
+  it("does not ask to keep a film the session has already rejected", async () => {
+    // Two people on one results link: the second screen is a round behind and
+    // still offers a heart for something the first one removed.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const create = stubAnthropic([
+      modelReply(validResponse([27205, 155, 603])),
+      modelReply(validResponse([155, 603, 550])),
+    ]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    await postMatch(sessionId, "u1");
+    await postMatch(sessionId, "u1", { removedTmdbIds: [27205] });
+    await postMatch(sessionId, "u2", { keptTmdbIds: [27205, 155] });
+    logSpy.mockRestore();
+
+    const { system } = create.mock.calls[2][0] as { system: string };
+    const keepLine = system.split("\n").find((line) => line.includes("KEEP"))!;
+    expect(keepLine).toContain("The Dark Knight (tmdbId 155)");
+    expect(keepLine).not.toContain("Inception");
+  });
+
   it("rejects round 11 with 429 round_limit and the locked message, without calling the model", async () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);

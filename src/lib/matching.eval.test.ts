@@ -87,6 +87,8 @@ function evalInput(overrides: Partial<MatchingPromptInput> = {}): MatchingPrompt
     discoverNew: false,
     keptTitles: [],
     removedTitles: [],
+    previousRoundTitles: [],
+    earlierRoundTitles: [],
     steeringFeedback: "",
     candidates: CANDIDATES,
     solo: false,
@@ -193,6 +195,49 @@ describe.skipIf(!RUN_LIVE)("live matching evals (real Anthropic API)", () => {
       const ids = response.recommendations.map((r) => r.tmdbId);
       expect(ids).toContain(keptId);
       expect(ids).not.toContain(removedId);
+    }
+  );
+
+  it(
+    "honours a custom dealbreaker that no genre filter can catch, even against the weighting",
+    { timeout: 120_000 },
+    async () => {
+      // The Shawshank Redemption's own synopsis says it is set in a prison, and
+      // it is otherwise exactly what the favoured member asks for.
+      const response = await runMatching({
+        env: { ANTHROPIC_API_KEY: resolveApiKey() },
+        input: evalInput({
+          members: [
+            { ...IRIS, dealbreakers: ["Set in a prison"], roughDay: true },
+            { ...THEO, comfortTitles: ["The Shawshank Redemption"], vibes: ["Prison dramas"], dealbreakers: [] },
+          ],
+        }),
+        context: { groupId: "eval-group", sessionId: "eval-dealbreaker", round: 1 },
+      });
+
+      expect(response.recommendations.map((r) => r.tmdbId)).not.toContain(278);
+    }
+  );
+
+  it(
+    "asked for different options with nothing rated, mostly offers films it has not shown",
+    { timeout: 240_000 },
+    async () => {
+      const run = (round: number, previousRoundTitles: string[]) =>
+        runMatching({
+          env: { ANTHROPIC_API_KEY: resolveApiKey() },
+          input: evalInput({ previousRoundTitles }),
+          context: { groupId: "eval-group", sessionId: "eval-different", round },
+        });
+      const titleById = new Map(CANDIDATES.map((c) => [c.tmdbId, c.title]));
+
+      const first = (await run(1, [])).recommendations.map((r) => r.tmdbId);
+      const second = (
+        await run(2, first.map((id) => `${titleById.get(id)} (tmdbId ${id})`))
+      ).recommendations.map((r) => r.tmdbId);
+
+      const repeated = second.filter((id) => first.includes(id));
+      expect(repeated.length, `repeated ${repeated.join(", ")}`).toBeLessThan(second.length / 2);
     }
   );
 });

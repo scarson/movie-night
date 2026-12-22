@@ -62,6 +62,8 @@ function promptInput(overrides: Partial<MatchingPromptInput> = {}): MatchingProm
     discoverNew: false,
     keptTitles: ["Heat (tmdbId 949)"],
     removedTitles: ["The Room (tmdbId 17473)"],
+    previousRoundTitles: ["Ronin (tmdbId 8195)"],
+    earlierRoundTitles: ["Drive (tmdbId 64690)"],
     steeringFeedback: "less gloomy",
     candidates: [candidate(1), candidate(2), candidate(3)],
     solo: false,
@@ -158,6 +160,18 @@ const SURFACES: Surface[] = [
     controller: "partner",
     clamp: 120,
     build: (v) => promptInput({ removedTitles: [v] }),
+  },
+  {
+    id: "previous round title (system prompt)",
+    controller: "third-party",
+    clamp: 120,
+    build: (v) => promptInput({ previousRoundTitles: [v] }),
+  },
+  {
+    id: "earlier round title (system prompt)",
+    controller: "third-party",
+    clamp: 120,
+    build: (v) => promptInput({ earlierRoundTitles: [v] }),
   },
   {
     id: "candidate title",

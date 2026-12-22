@@ -26,6 +26,8 @@ const prompt = buildMatchingPrompt({
   discoverNew: false,
   keptTitles: [],
   removedTitles: [],
+  previousRoundTitles: [],
+  earlierRoundTitles: [],
   steeringFeedback: "",
   candidates,
   solo: false,

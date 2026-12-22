@@ -80,6 +80,8 @@ const input: MatchingPromptInput = {
   discoverNew: false,
   keptTitles: [],
   removedTitles: [`The Dark Knight (tmdbId ${REMOVED_ID})`],
+  previousRoundTitles: [],
+  earlierRoundTitles: [],
   steeringFeedback: "",
   candidates: CANDIDATES,
   solo: false,

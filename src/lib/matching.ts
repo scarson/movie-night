@@ -196,6 +196,10 @@ export interface MatchingPromptInput {
   discoverNew: boolean;
   keptTitles: string[];
   removedTitles: string[];
+  /** The latest round's picks in rank order, whatever was said about them. */
+  previousRoundTitles: string[];
+  /** Everything shown before that round and not in it, newest first. */
+  earlierRoundTitles: string[];
   steeringFeedback: string;
   candidates: CandidateTitle[];
   solo: boolean;
@@ -378,9 +382,19 @@ export function buildMatchingPrompt(input: MatchingPromptInput): MatchingPrompt 
   const removedTitles = input.removedTitles
     .slice(0, MAX_REMOVED_TITLE_ENTRIES)
     .map((title) => sanitizePromptText(title, MAX_TITLE_ENTRY_CHARS));
+  const previousRoundTitles = clampTitleList(input.previousRoundTitles);
+  const earlierRoundTitles = clampTitleList(input.earlierRoundTitles);
   const refinementNote =
-    keptTitles.length > 0 || removedTitles.length > 0
+    keptTitles.length > 0 || removedTitles.length > 0 || previousRoundTitles.length > 0
       ? `\nREFINEMENT ROUND:${
+          previousRoundTitles.length > 0
+            ? `\n- The previous round recommended, best match first: ${previousRoundTitles.join(", ")}`
+            : ""
+        }${
+          earlierRoundTitles.length > 0
+            ? `\n- Rounds before that also showed: ${earlierRoundTitles.join(", ")}`
+            : ""
+        }${
           keptTitles.length > 0
             ? `\n- KEEP these movies in your recommendations (they liked them): ${keptTitles.join(", ")}`
             : ""
@@ -388,7 +402,7 @@ export function buildMatchingPrompt(input: MatchingPromptInput): MatchingPrompt 
           removedTitles.length > 0
             ? `\n- Do NOT recommend any of these movies (already rejected): ${removedTitles.join(", ")}`
             : ""
-        }\n- Fill remaining slots with fresh suggestions that weren't in the previous round.`
+        }\n- For the remaining slots, prefer movies not shown in any earlier round. Being shown before is not a rejection: repeat one only when nothing else in the list fits nearly as well.`
       : "";
 
   const steering = sanitizePromptText(input.steeringFeedback, MAX_STEERING_CHARS);
@@ -441,6 +455,7 @@ ${guardrail}
 CRITICAL RULES:
 - Recommend ONLY movies from the CANDIDATES list in the user message, identified by their tmdbId. NEVER invent or hallucinate movie titles or ids.
 - Recommend 5-7 movies, sorted by matchScore descending. matchScore is an integer from 0 to 100.
+- A dealbreaker is absolute. Never recommend a movie that matches anything on a member's Dealbreakers line, whether as a genre, a mood or an element of the story, however well it fits otherwise. No preference weighting overrides a dealbreaker.
 - ${discoveryNote}${refinementNote}${steeringNote}
 
 ${tasteMapNote}${emptyProfileNote}

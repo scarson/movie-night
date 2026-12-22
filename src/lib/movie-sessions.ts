@@ -147,28 +147,26 @@ const toRoundNumber = (rows: unknown[]): number => {
 };
 
 /**
- * Every tmdb id this session has actually recommended, across all prior rounds.
- * A client may only keep or reject a film the session showed it, so this is the
- * provenance set the match route intersects its kept/removed lists against.
+ * The tmdb ids each prior round recommended, newest round first and in rank
+ * order within a round. A client may only keep or reject a film the session
+ * showed it, so this is the provenance the match route checks its kept/removed
+ * lists against; it is also what the prompt is told has been shown already.
  */
-const recommendedTmdbIdsStatement = (db: D1Database, sessionId: string) =>
-  db.prepare("SELECT ai_response FROM recommendations WHERE session_id = ?").bind(sessionId);
+const shownRoundsStatement = (db: D1Database, sessionId: string) =>
+  db
+    .prepare("SELECT ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC")
+    .bind(sessionId);
 
-const toRecommendedTmdbIds = (rows: unknown[]): Set<number> => {
-  const ids = new Set<number>();
-  for (const row of rows as { ai_response: string }[]) {
+const toShownRounds = (rows: unknown[]): number[][] =>
+  (rows as { ai_response: string }[]).map((row) => {
     const parsed = parseJsonColumn<MatchingResponse | null>(row.ai_response, null);
     // The column's shape is enforced on the write path and by the session GET,
     // and this is neither. A row that reached D1 outside those guards can hold
-    // anything, and `for...of` over a non-iterable throws out of the whole
+    // anything, and `map` on a non-array throws out of the whole
     // match request — the round the session GET already degrades past.
-    if (!Array.isArray(parsed?.recommendations)) continue;
-    for (const rec of parsed.recommendations) {
-      if (Number.isInteger(rec?.tmdbId)) ids.add(rec.tmdbId);
-    }
-  }
-  return ids;
-};
+    if (!Array.isArray(parsed?.recommendations)) return [];
+    return parsed.recommendations.map((rec) => rec?.tmdbId).filter((id) => Number.isInteger(id));
+  });
 
 /**
  * Union of removed tmdb ids across every prior round of the session, deduped,
@@ -313,7 +311,7 @@ const toSessionMembers = (rows: unknown[]): SessionMemberProfile[] =>
 
 export interface MatchRoundContext {
   round: number;
-  recommendedTmdbIds: Set<number>;
+  shownRounds: number[][];
   members: SessionMemberProfile[];
   accumulatedRemovedIds: number[];
 }
@@ -335,16 +333,16 @@ export async function getMatchRoundContext(
   db: D1Database,
   sessionId: string
 ): Promise<MatchRoundContext> {
-  const [round, recommended, members, removed] = await db.batch([
+  const [round, shown, members, removed] = await db.batch([
     roundNumberStatement(db, sessionId),
-    recommendedTmdbIdsStatement(db, sessionId),
+    shownRoundsStatement(db, sessionId),
     sessionMembersStatement(db, sessionId),
     accumulatedRemovedIdsStatement(db, sessionId),
   ]);
 
   return {
     round: toRoundNumber(round.results),
-    recommendedTmdbIds: toRecommendedTmdbIds(recommended.results),
+    shownRounds: toShownRounds(shown.results),
     members: toSessionMembers(members.results),
     accumulatedRemovedIds: toAccumulatedRemovedIds(removed.results),
   };
