@@ -9,7 +9,7 @@ const FRAMINGS: Record<string, ErrorFraming> = {
   overloaded: { heading: "Our movie brain is having a lie-down", retry: true },
   provider_auth: { heading: "Our movie brain is having a lie-down", retry: true },
   rate_limited: { heading: "Everyone picked tonight", retry: true },
-  monthly_cap: { heading: "Everyone picked tonight", retry: false },
+  monthly_cap: { heading: "We're out of matches for now", retry: false },
   malformed: { heading: "That came back garbled", retry: true },
   thin_results: {
     heading: "That was a tough brief — loosen a dealbreaker?",

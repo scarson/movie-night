@@ -54,6 +54,7 @@ function Results({ params }: { params: Promise<{ sessionId: string }> }) {
   );
 
   const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const headingRef = useRef<HTMLHeadingElement | null>(null);
   const errorHeadingRef = useRef<HTMLHeadingElement | null>(null);
   const tabBaseId = useId();
 
@@ -81,6 +82,12 @@ function Results({ params }: { params: Promise<{ sessionId: string }> }) {
   useEffect(() => {
     if (refineError !== null && !busy) errorHeadingRef.current?.focus();
   }, [refineError, busy]);
+
+  // The loading narrative held focus and has just unmounted. `roundDone` is
+  // false until a round has been run here, so opening the page moves nothing.
+  useEffect(() => {
+    if (roundDone && !busy && refineError === null) headingRef.current?.focus();
+  }, [roundDone, busy, refineError]);
 
   const runRound = useCallback(
     async (input: { keptTmdbIds: number[]; removedTmdbIds: number[]; steeringFeedback: string }) => {
@@ -275,7 +282,11 @@ function Results({ params }: { params: Promise<{ sessionId: string }> }) {
 
   return (
     <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[680px] px-md pb-4xl pt-2xl">
-      <h1 className="font-display text-[1.75rem]/[1.2] font-extrabold italic text-warm-white sm:text-[2.5rem]/[1.15]">
+      <h1
+        ref={headingRef}
+        tabIndex={-1}
+        className="font-display text-[1.75rem]/[1.2] font-extrabold italic text-warm-white sm:text-[2.5rem]/[1.15]"
+      >
         Tonight, then.
       </h1>
       <p className="mt-sm max-w-[62ch] break-words text-base text-ash">{moodLine}</p>

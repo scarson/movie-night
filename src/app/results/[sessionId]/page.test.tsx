@@ -460,6 +460,20 @@ describe("results page", () => {
     expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
   });
 
+  it("moves focus to the new round's heading, but leaves it alone on first load", async () => {
+    vi.useFakeTimers();
+    stubApi({});
+    await renderResults();
+    expect(document.activeElement).toBe(document.body);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("regenerate"));
+    });
+    await settleNarrative();
+
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 1 }));
+  });
+
   it("moves focus to a failed round so a keyboard user is not stranded", async () => {
     vi.useFakeTimers();
     stubApi({
