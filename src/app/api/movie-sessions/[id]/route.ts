@@ -36,7 +36,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     // pool the round was chosen from, which nothing below this reads.
     const latest = await db
       .prepare(
-        "SELECT round_number, ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC LIMIT 1"
+        "SELECT round_number, ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC, created_at DESC LIMIT 1"
       )
       .bind(id)
       .first<Pick<RecommendationRow, "round_number" | "ai_response">>();

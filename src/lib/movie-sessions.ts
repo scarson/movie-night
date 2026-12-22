@@ -159,7 +159,7 @@ const toRoundNumber = (rows: unknown[]): number => {
  */
 const shownRoundsStatement = (db: D1Database, sessionId: string) =>
   db
-    .prepare("SELECT ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC")
+    .prepare("SELECT ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC, created_at DESC")
     .bind(sessionId);
 
 const toShownRounds = (rows: unknown[]): number[][] =>
@@ -180,7 +180,7 @@ const toShownRounds = (rows: unknown[]): number[][] =>
  */
 const accumulatedRemovedIdsStatement = (db: D1Database, sessionId: string) =>
   db
-    .prepare("SELECT removed_tmdb_ids FROM recommendations WHERE session_id = ? ORDER BY round_number DESC")
+    .prepare("SELECT removed_tmdb_ids FROM recommendations WHERE session_id = ? ORDER BY round_number DESC, created_at DESC")
     .bind(sessionId);
 
 const toAccumulatedRemovedIds = (rows: unknown[]): number[] => {

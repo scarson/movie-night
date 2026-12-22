@@ -762,7 +762,7 @@ describe("recommendation indexes", () => {
 
     const latest = await db
       .prepare(
-        "SELECT round_number, ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC LIMIT 1"
+        "SELECT round_number, ai_response FROM recommendations WHERE session_id = ? ORDER BY round_number DESC, created_at DESC LIMIT 1"
       )
       .bind(sessionId)
       .first<{ round_number: number }>();
@@ -803,6 +803,28 @@ describe("rounds already shown", () => {
     await seedRawRound(db, otherSession, 1, roundWithRecommendations([99]));
 
     expect((await getMatchRoundContext(db, sessionId)).shownRounds).toEqual([[3, 2], [1, 2]]);
+  });
+
+  it("puts the later of two rounds sharing a number first", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedUser(db, "u1", "Sam");
+    await seedGroupWithMembers(db, "grp1", ["u1"]);
+    const sessionId = await newSession(db);
+    const seedAt = async (ids: number[], createdAt: string) => {
+      await seedRawRound(db, sessionId, 1, roundWithRecommendations(ids));
+      await db
+        .prepare(
+          "UPDATE recommendations SET created_at = ?, removed_tmdb_ids = ? WHERE ai_response = ?"
+        )
+        .bind(createdAt, JSON.stringify(ids), roundWithRecommendations(ids))
+        .run();
+    };
+    await seedAt([1], "2026-06-01T20:00:01.000Z");
+    await seedAt([5], "2026-06-01T20:00:05.000Z");
+
+    const context = await getMatchRoundContext(db, sessionId);
+    expect(context.shownRounds).toEqual([[5], [1]]);
+    expect(context.accumulatedRemovedIds).toEqual([5, 1]);
   });
 
   it("returns nothing for a session with no rounds", async () => {
