@@ -25,6 +25,8 @@ const SAVED = {
 };
 
 interface StubOptions {
+  /** Holds the PUT open until it resolves, so a test can act mid-save. */
+  putGate?: Promise<void>;
   profile?: { status: number; body: unknown };
   put?: { status: number; body: unknown };
   del?: { status: number; body: unknown };
@@ -45,6 +47,7 @@ function stubApi(options: StubOptions = {}) {
         return new Response(JSON.stringify(p.body), { status: p.status });
       }
       if (url === "/api/user/profile" && method === "PUT") {
+        await options.putGate;
         const p = options.put ?? { status: 200, body: { ok: true } };
         return new Response(JSON.stringify(p.body), { status: p.status });
       }
@@ -165,6 +168,28 @@ describe("profile settings", () => {
 
     fireEvent.click(screen.getByRole("checkbox", { name: "Hulu" }));
     expect(screen.queryByText(/^Saved$/)).toBeNull();
+  });
+
+  it.each([
+    ["a clean save", { ok: true }],
+    ["a save that dropped a title", { skippedTitles: [{ tmdbId: 27205, reason: "not-found" }] }],
+  ])("does not claim an edit made during %s was saved", async (_label, body) => {
+    let finishSave = () => {};
+    const putGate = new Promise<void>((resolve) => (finishSave = resolve));
+    const calls = stubApi({ putGate, put: { status: 200, body } });
+    await renderProfile();
+
+    await screen.findByRole("heading", { name: /comfort films/i });
+    fireEvent.click(screen.getByRole("button", { name: /save/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "MUBI" }));
+    await act(async () => finishSave());
+
+    const put = calls.find((c) => c.method === "PUT")?.body as { streamingServices: string[] };
+    expect(put.streamingServices).toEqual(["Netflix"]);
+    expect(screen.queryByText(/^Saved/)).toBeNull();
+    // The edit is still there to be saved.
+    expect(screen.getByRole("checkbox", { name: "MUBI" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: "Save changes" }).hasAttribute("disabled")).toBe(false);
   });
 
   it("names a title the save could not add, and offers the remedy for it", async () => {

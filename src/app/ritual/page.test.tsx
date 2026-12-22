@@ -29,6 +29,8 @@ const SAVED_PROFILE = {
 const ARRIVAL = { tmdbId: 1, title: "Arrival", year: 2016, posterPath: "/a.jpg" };
 
 interface StubOptions {
+  /** Holds each PUT open until it resolves, so a test can act mid-save. */
+  putGate?: Promise<void>;
   profile?: { status: number; body: unknown };
   put?: { status: number; body: unknown };
   group?: { status: number; body: unknown };
@@ -53,6 +55,7 @@ function stubApi(options: StubOptions = {}) {
         return new Response(JSON.stringify(p.body), { status: p.status });
       }
       if (url === "/api/user/profile" && method === "PUT") {
+        await options.putGate;
         const p = options.put ?? { status: 200, body: { profile: SAVED_PROFILE } };
         return new Response(JSON.stringify(p.body), { status: p.status });
       }
@@ -165,6 +168,24 @@ describe("ritual stepper", () => {
         streamingServices: ["Netflix"],
       },
     });
+  });
+
+  it("saves an edit made while the first save was still running before moving on", async () => {
+    // The match reads the stored profile, so advancing with a late edit only in
+    // memory would show vibes on the mood step that the match never sees.
+    let finishSave = () => {};
+    const calls = stubApi({ putGate: new Promise<void>((resolve) => (finishSave = resolve)) });
+    await renderRitual();
+    await screen.findByRole("checkbox", { name: /Arrival/ });
+
+    fireEvent.click(screen.getByRole("button", { name: /continue/i }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "MUBI" }));
+    await act(async () => finishSave());
+
+    expect(
+      calls.map((c) => (c.body as { streamingServices: string[] }).streamingServices)
+    ).toEqual([["Netflix"], ["Netflix", "MUBI"]]);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toContain("feeling tonight");
   });
 
   it("moves focus to the new step's heading so the change is announced", async () => {

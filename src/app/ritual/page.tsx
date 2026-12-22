@@ -42,6 +42,7 @@ function Ritual() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState<string | null>(null);
+  const lateEditRef = useRef<ProfileDraft | null>(null);
 
   const [moodVibes, setMoodVibes] = useState<string[]>([]);
   const [moodText, setMoodText] = useState("");
@@ -132,8 +133,17 @@ function Ritual() {
       setSaving(true);
       setSaveError(null);
       setSkipped(null);
-      const { error, notice } = await saveProfile(draft);
+      // The editor stays live while a save runs, and the match reads the stored
+      // profile, so an edit that arrives meanwhile is saved before moving on.
+      lateEditRef.current = null;
+      let result = await saveProfile(draft);
+      while (result.error === null && lateEditRef.current !== null) {
+        const lateEdit = lateEditRef.current;
+        lateEditRef.current = null;
+        result = await saveProfile(lateEdit);
+      }
       setSaving(false);
+      const { error, notice } = result;
       if (error !== null) {
         setSaveError(error);
         return;
@@ -269,7 +279,14 @@ function Ritual() {
               future match reads from it.
             </p>
             <div className="mt-2xl">
-              <ProfileEditor value={draft} onChange={setDraft} quickPicks={quickPicks} />
+              <ProfileEditor
+                value={draft}
+                onChange={(next) => {
+                  setDraft(next);
+                  lateEditRef.current = next;
+                }}
+                quickPicks={quickPicks}
+              />
             </div>
           </>
         )}

@@ -56,6 +56,7 @@ export default function ProfilePage() {
   const [saveState, setSaveState] = useState<"idle" | "saving" | "saved">("idle");
   const [saveError, setSaveError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState<string | null>(null);
+  const editedDuringSaveRef = useRef(false);
 
   const [signOutError, setSignOutError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
@@ -115,7 +116,14 @@ export default function ProfilePage() {
     setSaveError(null);
     setSkipped(null);
     setSaveState("saving");
+    editedDuringSaveRef.current = false;
     const { error, notice } = await saveProfile(draft);
+    // The editor stays live while a save runs, so what landed may not be what is
+    // on screen. A title it skipped is named again by the save this edit needs.
+    if (error === null && editedDuringSaveRef.current) {
+      setSaveState("idle");
+      return;
+    }
     // The notice says "Saved" itself, and it is the half of the outcome the
     // user doesn't already know — a bare "Saved" beside it would only give the
     // two polite regions something to talk over each other about.
@@ -177,6 +185,7 @@ export default function ProfilePage() {
               value={draft}
               onChange={(next) => {
                 setDraft(next);
+                editedDuringSaveRef.current = true;
                 // A standing "Saved" over unsaved edits is worse than no confirmation.
                 setSaveState((state) => (state === "saved" ? "idle" : state));
                 setSkipped(null);
