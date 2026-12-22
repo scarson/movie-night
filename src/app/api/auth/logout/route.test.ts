@@ -2,7 +2,7 @@
 // ABOUTME: Real fake D1 and real rotation via authenticateRequest; only the
 // ABOUTME: Cloudflare context accessor is mocked (external platform boundary).
 
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import {
@@ -79,9 +79,32 @@ function sessionRows(db: D1Database) {
 }
 
 describe("POST /api/auth/logout", () => {
+  let logged: string[];
+
   beforeEach(() => {
     vi.clearAllMocks();
+    logged = [];
+    vi.spyOn(console, "error").mockImplementation((line: string) => void logged.push(line));
   });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  /** The browser is signed out, the server-side session is not known to be, and both are said. */
+  async function expectIncompleteLogout(response: Response): Promise<void> {
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: "Failed to end the session",
+      kind: "session_not_ended",
+    });
+    const cleared = response.headers.getSetCookie();
+    expect(cleared.map((cookie) => cookie.split("=")[0])).toEqual(["mn-session", "mn-refresh"]);
+    for (const cookie of cleared) expect(cookie).toContain("Max-Age=0");
+    expect(logged.map((line) => JSON.parse(line))).toEqual([
+      { event: "logout_failed", message: "D1_ERROR: injected failure" },
+    ]);
+  }
 
   it("invalidates the predecessor token still inside its rotation grace window", async () => {
     // Rotation keeps a spent token authenticating for 30 seconds so that a
@@ -162,13 +185,23 @@ describe("POST /api/auth/logout", () => {
     const db = withFailingStatement(raw, { match: "rotated_at IS NOT NULL" });
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
 
-    await expect(POST(refreshRequest(liveToken))).rejects.toThrow("D1_ERROR: injected failure");
+    await expectIncompleteLogout(await POST(refreshRequest(liveToken)));
 
     // Without this the row assertions below are also true of a run that never failed.
     expect(injectedFailureCount(db)).toBe(1);
 
     const { results } = await sessionRows(raw);
     expect(results.map((row) => row.token_hash)).toEqual([spentHash, liveHash].sort());
+  });
+
+  it("still clears this browser's cookies when the session cannot even be read", async () => {
+    const { POST } = await import("./route");
+    const raw = createFakeD1(loadMigration());
+    const db = withFailingStatement(raw, { match: "SELECT user_id FROM sessions" });
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+
+    await expectIncompleteLogout(await POST(refreshRequest("some-token")));
+    expect(injectedFailureCount(db)).toBe(1);
   });
 
   it("succeeds without a refresh cookie", async () => {
