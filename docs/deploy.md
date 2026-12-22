@@ -321,6 +321,9 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
 | `round_persist_failed` | same route | `session_id`, `round`, `tmdb_ids`, `prompt_version`, `message` | A round was paid for and not stored. Enough to re-run it, no more. |
 | `corrupt_ai_response` | `src/app/api/movie-sessions/[id]/route.ts` | `session_id`, `round` | A stored round failed validation and the page degraded instead of crashing. |
 | `scrub_unparseable_round`, `scrub_name_shared_with_member` | `src/lib/account.ts` | `recommendation_id` | Account deletion scrubbing decisions. |
+| `auth_failed` | `src/app/api/auth/google/callback/route.ts` | `stage`, and where known `message`, `status` (Google's), `google_error` | A sign-in did not finish. `stage` is the same code the landing page's `?error=` carries. A cancelled sign-in is not logged. |
+| `logout_failed` | `src/app/api/auth/logout/route.ts` | `message` | D1 failed during a sign-out: the browser's cookies were cleared, the stored session may still be live. |
+| `profile_titles_unavailable` | `src/app/api/user/profile/route.ts` | `skipped`, `statuses` (distinct TMDB statuses), `message` (first failure with no status) | A profile save answered 200 but dropped titles it could not fetch. `401` in `statuses` means the TMDB token. |
 | `cron_started` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time` | The schedule fired. With no following `cron_refresh` or `cron_failed`, the run died mid-flight — that is the only way to tell it apart from a trigger that was never registered. |
 | `cron_refresh` | `src/lib/cron-handler.ts` | `refreshed`, `fetch_errors`, `write_errors`, `failed_tmdb_ids` (up to 10, omitted when clean) | The weekly run completed. The named ids separate "these titles are gone upstream" from "TMDB is down". |
 | `cron_failed` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time`, `message` | The run threw and was rethrown, so Cloudflare's cron metrics record it as failed. |
@@ -335,15 +338,8 @@ npx wrangler tail --format json | grep -E 'matching_call|cron_|provider_auth_fai
 
 Every event above goes through `logEvent`.
 
-Auth failures are the one gap worth naming. Every route's `catch` currently ends
-in an unstructured `console.error("GET /api/…:", err)`, and
-`src/app/api/auth/google/callback/route.ts` logs its three failure branches
-(`exchangeErr`, `tokenErr`, D1) the same way. A failed sign-in in production is
-therefore a prose line with no event name to filter on. Converting those to
-`logEvent("auth_failed", { stage, user_id })` — **stage and user id only, never
-the email, the OAuth code, or the id token** — is the highest-value remaining
-conversion. It was left undone here because those files were owned by other
-work in flight.
+Every other route's `catch` still ends in an unstructured
+`console.error("GET /api/…:", err)`: a prose line with no event name to filter on.
 
 ## Post-deploy verification
 
@@ -374,7 +370,10 @@ It checks three things and exits non-zero on any failure:
 Then, by hand:
 
 1. **`/` in a browser, signed out.** The landing page renders; the console is
-   clean.
+   clean. Its response headers include `content-security-policy: frame-ancestors
+   'none'`. If that is missing, so are the other headers in `next.config.ts`:
+   OpenNext applies them in the routing step `worker.ts` has to go through, and
+   no unit test can see that.
 2. **The cron trigger is live.** Cloudflare dashboard → the Worker → Triggers
    shows `0 9 * * 1`. Trigger changes take up to 15 minutes to propagate. There
    is no way to force a scheduled run in production; the first real evidence is

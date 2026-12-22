@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
+import { readJsonObject } from "@/lib/json-body";
 import { joinGroup } from "@/lib/groups";
 import { RATE_LIMITS, claimRateLimitSlot } from "@/lib/rate-limit";
 
@@ -18,16 +19,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    const response = NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+  const { body, refusal } = await readJsonObject(request);
+  if (refusal !== null) {
+    const response = NextResponse.json({ error: refusal.error }, { status: refusal.status });
     headers.forEach((value, key) => response.headers.append(key, value));
     return response;
   }
 
-  const code = typeof (body as { code?: unknown } | null)?.code === "string" ? (body as { code: string }).code : "";
+  const code = typeof body.code === "string" ? body.code : "";
 
   // Format check happens before any DB access — a malformed code can never match a
   // real invite code (see src/lib/groups.ts's alphabet note), so it costs nothing to

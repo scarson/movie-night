@@ -32,6 +32,27 @@ async function getJson<T>(url: string): Promise<T | null> {
   }
 }
 
+type MemberScopedLoad<T> = { status: "ok"; body: T } | { status: "missing" } | { status: "error" };
+
+/**
+ * GETs something only its members can read. A 404 there is deliberately the same
+ * for "doesn't exist" and "isn't yours", so `"missing"` lets a caller assert
+ * neither over the other. `"error"` is a transient failure (network throw, 5xx,
+ * unparseable body) and says nothing about whether the thing exists.
+ */
+async function loadMemberScoped<T>(url: string): Promise<MemberScopedLoad<T>> {
+  try {
+    const res = await fetch(url);
+    if (res.ok) {
+      const body = (await res.json().catch(() => null)) as T | null;
+      return body === null ? { status: "error" } : { status: "ok", body };
+    }
+    return res.status === 404 ? { status: "missing" } : { status: "error" };
+  } catch {
+    return { status: "error" };
+  }
+}
+
 /**
  * POSTs/PUTs and returns the server's user-facing error string, or null on
  * success. `kind` carries the matching error taxonomy through untouched so the
@@ -104,12 +125,18 @@ export interface GroupSummary {
   members: Member[];
 }
 
-export async function fetchGroup(groupId: string): Promise<GroupSummary | null> {
-  const body = await getJson<{ group: GroupSummary }>(
+export type GroupLoad =
+  | { status: "ok"; group: GroupSummary }
+  | { status: "missing" }
+  | { status: "error" };
+
+export async function fetchGroup(groupId: string): Promise<GroupLoad> {
+  const loaded = await loadMemberScoped<{ group: GroupSummary }>(
     `/api/groups/${encodeURIComponent(groupId)}`
   );
-  if (body === null) return null;
-  return { name: body.group.name, members: body.group.members };
+  if (loaded.status !== "ok") return loaded;
+  const { name, members } = loaded.body.group;
+  return { status: "ok", group: { name, members } };
 }
 
 /** How many titles a skipped-title notice names before it counts the rest. */
@@ -198,13 +225,13 @@ export interface StartSessionArgs {
 
 export async function startSession(
   args: StartSessionArgs
-): Promise<{ sessionId: string | null; error: string | null }> {
+): Promise<{ sessionId: string | null; error: string | null; kind: string | null }> {
   const flags: Record<string, { roughDay: boolean }> = {};
   for (const [userId, roughDay] of Object.entries(args.memberFlags)) {
     if (roughDay) flags[userId] = { roughDay: true };
   }
 
-  const { data, error } = await send<{ sessionId: string }>(
+  const { data, error, kind } = await send<{ sessionId: string }>(
     "/api/movie-sessions",
     "POST",
     {
@@ -219,7 +246,7 @@ export async function startSession(
   );
   const sessionId = data?.sessionId ?? null;
   // A 200 with no sessionId is still a failure the caller has to render.
-  return { sessionId, error: sessionId === null ? (error ?? GENERIC_ERROR) : null };
+  return { sessionId, error: sessionId === null ? (error ?? GENERIC_ERROR) : null, kind };
 }
 
 /**
@@ -253,31 +280,17 @@ export interface SessionResults {
   titles: Record<number, TitleSummary>;
 }
 
-/**
- * Reloads a session's latest round.
- *
- * `"missing"` is only the member-scoped GET's 404, which is deliberately the
- * same for an unknown session and a session the caller isn't a member of — the
- * two must stay indistinguishable, so callers can assert neither over the other.
- * `"error"` is a transient failure (network throw, 5xx, unparseable body) and
- * says nothing about whether the session exists.
- */
+/** Reloads a session's latest round. */
 export type SessionLoad =
   | { status: "ok"; results: SessionResults }
   | { status: "missing" }
   | { status: "error" };
 
 export async function fetchSessionResults(sessionId: string): Promise<SessionLoad> {
-  try {
-    const res = await fetch(`/api/movie-sessions/${encodeURIComponent(sessionId)}`);
-    if (res.ok) {
-      const data = (await res.json().catch(() => null)) as SessionResults | null;
-      return data === null ? { status: "error" } : { status: "ok", results: data };
-    }
-    return res.status === 404 ? { status: "missing" } : { status: "error" };
-  } catch {
-    return { status: "error" };
-  }
+  const loaded = await loadMemberScoped<SessionResults>(
+    `/api/movie-sessions/${encodeURIComponent(sessionId)}`
+  );
+  return loaded.status === "ok" ? { status: "ok", results: loaded.body } : loaded;
 }
 
 export interface RefinementInput {

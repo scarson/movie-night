@@ -154,6 +154,11 @@ describe("POST /api/movie-sessions", () => {
 
     const response = await post("outsider", validBody());
     expect(response.status).toBe(403);
+    // The kind is what tells a client that repeating the request cannot help.
+    expect(await response.json()).toEqual({
+      error: "You're not a member of this group",
+      kind: "left_group",
+    });
 
     const { results } = await db.prepare("SELECT * FROM movie_sessions").all();
     expect(results).toHaveLength(0);
@@ -218,5 +223,17 @@ describe("POST /api/movie-sessions", () => {
 
     const { results } = await db.prepare("SELECT * FROM movie_sessions").all();
     expect(results).toHaveLength(0);
+  });
+
+  it("refuses an oversized body with a 413 and creates nothing", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+    await seedGroupWithMembers(db, "grp1", ["u1"]);
+
+    const response = await post("u1", validBody({ padding: "x".repeat(70_000) }));
+
+    expect(response.status).toBe(413);
+    expect((await db.prepare("SELECT id FROM movie_sessions").all()).results).toEqual([]);
   });
 });

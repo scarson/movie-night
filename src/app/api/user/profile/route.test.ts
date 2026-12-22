@@ -7,7 +7,7 @@ import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
 import { recordStatements } from "@/test/statement-recorder";
 import { D1_IN_CHUNK_SIZE } from "@/lib/db";
-import { createJWT } from "@/lib/auth";
+import { createJWT, sha256 } from "@/lib/auth";
 
 vi.mock("@opennextjs/cloudflare", () => ({
   getCloudflareContext: vi.fn(),
@@ -273,6 +273,57 @@ describe("/api/user/profile", () => {
     expect(row?.last_refresh_attempt_at).toBe(row?.last_refreshed_at);
   });
 
+  it("PUT leaves the refresh token usable while a slow save is still running", async () => {
+    // A rotated cookie travels only in the response, so rotating here would leave
+    // the browser holding a spent token for as long as TMDB takes to answer.
+    vi.useFakeTimers();
+    try {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+      await seedUser(db, "u1", "Sam");
+      await db
+        .prepare("INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, 'u1', ?, ?)")
+        .bind(await sha256("refresh"), new Date(Date.now() + 86400000).toISOString(), new Date().toISOString())
+        .run();
+
+      let answerTmdb = () => {};
+      const tmdbAsked = new Promise<void>((asked) => {
+        vi.stubGlobal(
+          "fetch",
+          vi.fn(() => {
+            asked();
+            return new Promise<Response>((resolve) => {
+              answerTmdb = () => resolve(new Response(JSON.stringify(tmdbDetail(42, "Slow Movie"))));
+            });
+          })
+        );
+      });
+
+      const { GET, PUT } = await import("./route");
+      const saving = PUT(
+        new NextRequest("https://example.com/api/user/profile", {
+          method: "PUT",
+          headers: { cookie: "mn-refresh=refresh", "content-type": "application/json" },
+          body: JSON.stringify(validBody({ comfortTitles: [42] })),
+        })
+      );
+      await tmdbAsked;
+      vi.advanceTimersByTime(31_000);
+
+      const meanwhile = await GET(
+        new NextRequest("https://example.com/api/user/profile", { headers: { cookie: "mn-refresh=refresh" } })
+      );
+      expect(meanwhile.status).toBe(200);
+
+      answerTmdb();
+      const saved = await saving;
+      expect(saved.status).toBe(200);
+      expect(saved.headers.getSetCookie()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("PUT enriches a whole list's worth of unknown ids in one save", async () => {
     // Search merges TMDB hits into the local catalog, so a first save routinely
     // carries titles the catalog has never seen. The enrichment ceiling has to
@@ -457,11 +508,18 @@ describe("/api/user/profile", () => {
       return new Response(JSON.stringify(tmdbDetail(id, `Movie ${id}`)), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchStub);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const { PUT } = await import("./route");
     const response = await PUT(
       await authedPut("u1", validBody({ comfortTitles: [301, 302, 303] }))
     );
+
+    // Only the outage is an operator's business: a deleted title is not a fault.
+    expect(logged.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      { event: "profile_titles_unavailable", skipped: 1, statuses: [503] },
+    ]);
+    logged.mockRestore();
 
     expect(response.status).toBe(200);
     const body = await response.json<Record<string, unknown>>();
@@ -472,6 +530,35 @@ describe("/api/user/profile", () => {
       { tmdbId: 302, reason: "unavailable" },
     ]);
     expect(body.profile).toMatchObject({ comfortTitles: [303] });
+  });
+
+  it("PUT leaves one line, with every distinct cause, when TMDB fails a whole save", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const id = Number(String(input).match(/\/movie\/(\d+)/)![1]);
+        if (id === 403) throw new TypeError("connection reset");
+        return new Response("bad key", { status: 401 });
+      })
+    );
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { PUT } = await import("./route");
+    const response = await PUT(await authedPut("u1", validBody({ comfortTitles: [401, 402, 403] })));
+
+    expect(response.status).toBe(200);
+    expect(logged.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      {
+        event: "profile_titles_unavailable",
+        skipped: 3,
+        statuses: [401],
+        message: "connection reset",
+      },
+    ]);
+    logged.mockRestore();
   });
 
   it("PUT still saves the rest of the profile when every unknown id fails", async () => {
@@ -583,5 +670,17 @@ describe("/api/user/profile", () => {
     // exactly as it did before partial tolerance existed.
     expect(await response.json()).toEqual({ profile: sent });
     expect(fetchStub).not.toHaveBeenCalled();
+  });
+
+  it("PUT refuses an oversized body with a 413 and stores nothing", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+
+    const { PUT } = await import("./route");
+    const response = await PUT(await authedPut("u1", validBody({ padding: "x".repeat(70_000) })));
+
+    expect(response.status).toBe(413);
+    expect((await db.prepare("SELECT user_id FROM profiles").all()).results).toEqual([]);
   });
 });
