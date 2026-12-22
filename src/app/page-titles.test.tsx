@@ -13,15 +13,20 @@ vi.mock("next/font/local", () => ({
   default: () => ({ variable: "--font-satoshi", className: "font-satoshi" }),
 }));
 
+interface SegmentLayout {
+  metadata: Metadata;
+  default: React.ComponentType<{ children: React.ReactNode }>;
+}
+
 /** Route segment → the title it must contribute, naming the surface a user is on. */
-const SEGMENT_TITLES: [string, string][] = [
-  ["tonight", "Tonight"],
-  ["quick", "Quick match"],
-  ["ritual", "The full ritual"],
-  ["groups", "Groups"],
-  ["groups/join/[code]", "Join a group"],
-  ["profile", "Profile"],
-  ["results/[sessionId]", "Tonight's picks"],
+const SEGMENT_TITLES: [string, string, () => Promise<SegmentLayout>][] = [
+  ["tonight", "Tonight", () => import("@/app/tonight/layout")],
+  ["quick", "Quick match", () => import("@/app/quick/layout")],
+  ["ritual", "The full ritual", () => import("@/app/ritual/layout")],
+  ["groups", "Groups", () => import("@/app/groups/layout")],
+  ["groups/join/[code]", "Join a group", () => import("@/app/groups/join/[code]/layout")],
+  ["profile", "Profile", () => import("@/app/profile/layout")],
+  ["results/[sessionId]", "Tonight's picks", () => import("@/app/results/[sessionId]/layout")],
 ];
 
 /**
@@ -30,7 +35,7 @@ const SEGMENT_TITLES: [string, string][] = [
  * that sets a bare string leaves its *grandchildren* with no template at all.
  * Verified in-browser: /groups/join/[code] rendered "Join a group" with no suffix.
  */
-const SEGMENTS_WITH_CHILDREN = ["groups"];
+const SEGMENTS_WITH_CHILDREN = SEGMENT_TITLES.filter(([segment]) => segment === "groups");
 
 describe("2.4.2 Page Titled", () => {
   it("the root layout supplies a template so segments need only name themselves", async () => {
@@ -41,9 +46,8 @@ describe("2.4.2 Page Titled", () => {
     });
   });
 
-  it.each(SEGMENT_TITLES)("/%s is titled %s", async (segment, title) => {
-    const mod = await import(`@/app/${segment}/layout`);
-    const actual = (mod.metadata as Metadata).title;
+  it.each(SEGMENT_TITLES)("/%s is titled %s", async (_segment, title, loadLayout) => {
+    const actual = (await loadLayout()).metadata.title;
     // Segments with children carry the template forward; the rest are bare strings.
     expect(typeof actual === "string" ? actual : (actual as { default: string }).default).toBe(
       title
@@ -52,19 +56,15 @@ describe("2.4.2 Page Titled", () => {
 
   it.each(SEGMENTS_WITH_CHILDREN)(
     "/%s forwards the template so its children keep the suffix",
-    async (segment) => {
-      const mod = await import(`@/app/${segment}/layout`);
-      expect((mod.metadata as Metadata).title).toHaveProperty("template", TITLE_TEMPLATE);
+    async (_segment, _title, loadLayout) => {
+      expect((await loadLayout()).metadata.title).toHaveProperty("template", TITLE_TEMPLATE);
     }
   );
 
   it.each(SEGMENT_TITLES)(
     "the /%s layout only adds a title — it renders children untouched",
-    async (segment) => {
-      const mod = await import(`@/app/${segment}/layout`);
-      const Layout = mod.default as (p: {
-        children: React.ReactNode;
-      }) => React.ReactElement;
+    async (_segment, _title, loadLayout) => {
+      const { default: Layout } = await loadLayout();
       expect(renderToStaticMarkup(<Layout>{<p>page body</p>}</Layout>)).toBe(
         "<p>page body</p>"
       );

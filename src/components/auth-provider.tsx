@@ -55,6 +55,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const signOut = async () => {
     await fetch("/api/auth/logout", { method: "POST" });
+    // A full document load, so nothing the signed-out user had in memory survives.
+    // eslint-disable-next-line @next/next/no-location-assign-relative-destination -- client navigation would keep that state
     window.location.href = "/";
   };
 
