@@ -16,6 +16,10 @@
     "preflight": "npx tsx scripts/preflight.ts",
     "//smoke": "Post-deploy. Defaults to the production origin; pass another to override, e.g. npm run smoke -- http://127.0.0.1:8787",
     "smoke": "npx tsx scripts/smoke.ts",
+    "//local:fixture": "Fills the LOCAL D1 with people, a group and a catalog, and prints signed-in cookies. Needs .dev.vars and a migrated local D1.",
+    "local:fixture": "npx tsx scripts/local-fixture.mts",
+    "//local:provider": "Offline stand-in for the Anthropic API. Set ANTHROPIC_BASE_URL=http://127.0.0.1:9911 in .dev.vars to use it. Proves nothing about match quality.",
+    "local:provider": "npx tsx scripts/local-provider.mts",
     "//migrate:local": "Targets a FRESH local D1. Against a database that already has 0001 applied, the first file fails on 'table users already exists' and the run stops there. Reset the local state first — see docs/deploy.md section 2.",
     "migrate:local": "for f in migrations/*.sql; do npx wrangler d1 execute movie-night-db --local --file=\"$f\" || exit 1; done"
   },
