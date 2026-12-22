@@ -52,13 +52,14 @@ export const RATE_LIMITS = {
   profileSave: { scope: "profile_save", max: 20, window: "-10 minutes" },
 
   /**
-   * Only the TMDB half of title search is metered — a local-catalog hit costs
-   * one indexed D1 read and does not touch our TMDB credentials.
+   * Only the TMDB half of title search is metered. A search reaches TMDB unless
+   * the catalog has at least three hits including the exact title, so most
+   * pauses while typing one count.
    *
    * The picker debounces at 250ms and a person spends ~5 debounced requests
-   * per title they look up, so 120 per 10 minutes covers ~24 titles searched
-   * in a ten-minute stretch — one every 25 seconds, sustained, which no one
-   * types for ten minutes straight. A script sitting on the debounce floor
+   * per title they look up, so 120 per 10 minutes covers ~24 titles. Someone
+   * filling in a long profile can reach that, and then sees catalog matches
+   * only. A script sitting on the debounce floor
    * (4 req/s) crosses it in 30 seconds. At ten users all at the ceiling the
    * app draws 2 TMDB requests a second, well inside TMDB's ~50/s guidance.
    */

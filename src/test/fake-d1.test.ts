@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   D1_MAX_BOUND_PARAMS,
+  D1_MAX_LIKE_PATTERN_BYTES,
   createFakeD1,
   injectedFailureCount,
   loadMigration,
@@ -82,6 +83,26 @@ describe("createFakeD1", () => {
     expect(rename.meta.changes).toBe(1);
   });
 
+  it("batch() refuses a statement prepared by a different fake, before it writes anything", async () => {
+    const db = createFakeD1(loadMigration());
+    const other = createFakeD1(loadMigration());
+    const insertInto = (target: D1Database, id: string) =>
+      target
+        .prepare("INSERT INTO users (id, google_id, email, name, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(id, `g-${id}`, `${id}@example.com`, "Sam", "2026-01-01T00:00:00.000Z");
+    // Wrapped, because a wrapper is how a stray statement most easily hides.
+    const wrappedOther = withFailingStatement(other, { match: "INSERT INTO nothing" });
+
+    for (const stray of [insertInto(other, "u2"), insertInto(wrappedOther, "u3")]) {
+      await expect(db.batch([insertInto(db, "u1"), stray])).rejects.toThrow(
+        "createFakeD1: batch() received a statement prepared by a different database"
+      );
+    }
+
+    expect((await db.prepare("SELECT id FROM users").all()).results).toEqual([]);
+    expect((await other.prepare("SELECT id FROM users").all()).results).toEqual([]);
+  });
+
   it("supports DELETE ... RETURNING (auth refresh-token rotation depends on this)", async () => {
     const db = createFakeD1(loadMigration());
     await db
@@ -134,6 +155,42 @@ describe("createFakeD1", () => {
 
     const afterDelete = await db.prepare("SELECT * FROM group_members WHERE id = ?").bind("gm1").first();
     expect(afterDelete).toBeNull();
+  });
+});
+
+describe("createFakeD1 LIKE pattern limit", () => {
+  const LIKE = "SELECT ? LIKE ? AS matched";
+
+  it("accepts a 50-byte pattern and rejects a 51-byte one, counting bytes rather than characters", async () => {
+    expect(D1_MAX_LIKE_PATTERN_BYTES).toBe(50);
+    const db = createFakeD1(loadMigration());
+    const matches = (pattern: string) => db.prepare(LIKE).bind("x", pattern).first();
+
+    expect(await matches("a".repeat(50))).toEqual({ matched: 0 });
+    await expect(matches("a".repeat(51))).rejects.toThrow("D1_ERROR: LIKE or GLOB pattern too complex");
+    // 17 characters, 51 bytes.
+    await expect(matches("侍".repeat(17))).rejects.toThrow("D1_ERROR: LIKE or GLOB pattern too complex");
+  });
+
+  it("matches as SQLite does: wildcards, ASCII-only case folding, NOT, ESCAPE and NULL", async () => {
+    const db = createFakeD1(loadMigration());
+
+    const row = await db
+      .prepare(
+        `SELECT 'Alien' LIKE '%LIE_' AS wildcards, 'É' LIKE 'é' AS accented, 'a' NOT LIKE 'b' AS negated,
+                '50%' LIKE '50!%' ESCAPE '!' AS escaped, '500' LIKE '50!%' ESCAPE '!' AS escaped_literal,
+                NULL LIKE 'a' AS unknown`
+      )
+      .first();
+
+    expect(row).toEqual({
+      wildcards: 1,
+      accented: 0,
+      negated: 1,
+      escaped: 1,
+      escaped_literal: 0,
+      unknown: null,
+    });
   });
 });
 
