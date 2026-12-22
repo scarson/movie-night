@@ -1,6 +1,8 @@
 // ABOUTME: Account deletion — removes the user row while anonymizing records shared
 // ABOUTME: with other group/session members instead of cascading their deletion.
 
+import { ALL_TAGS } from "@/config/tags";
+import { D1_IN_CHUNK_SIZE, chunk } from "@/lib/db";
 import { SOLO_GROUP_NAME } from "@/lib/groups";
 import { logEvent } from "@/lib/log";
 import { RATE_LIMITS } from "@/lib/rate-limit";
@@ -29,11 +31,16 @@ function wholeWord(name: string, flags: string): RegExp {
   return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, flags);
 }
 
+/** "ALICE" and "alice" as prose would write them; "anne-marie" as "Anne-Marie". */
+function titleCase(word: string): string {
+  return word.replace(/\p{L}+/gu, (part) => part[0].toUpperCase() + part.slice(1).toLowerCase());
+}
+
 /**
  * What to look for in one round's text: each full name, then each first name,
  * since the model is given "Alice Calloway" and may well write "Alice". A first
- * name is matched case-sensitively because so many are also ordinary words —
- * "Will" goes, "will" stays.
+ * name is matched as stored and in title case, never in any case, because so
+ * many are also ordinary words — "Will" goes, "will" stays.
  */
 function namePatterns(names: string[]): RegExp[] {
   const longEnough = (name: string) => name.length >= MIN_FREE_TEXT_NAME_LENGTH;
@@ -42,7 +49,7 @@ function namePatterns(names: string[]): RegExp[] {
   const first = full
     .map((name) => name.split(/\s+/))
     .filter((words) => words.length > 1)
-    .map(([word]) => word)
+    .flatMap(([word]) => [word, titleCase(word)])
     .filter(longEnough);
   return [
     ...full.map((name) => wholeWord(name, "giu")),
@@ -65,34 +72,26 @@ function mapText(value: unknown, replace: (text: string) => string): unknown {
   return value;
 }
 
-/**
- * Removes the user from every persisted round of every session they belong to:
- * their id and name in the tasteMap, and their name in any text the model wrote.
- * Operates on the parsed document, never on the serialized JSON, so it cannot
- * rewrite keys.
- *
- * The row set is bounded by (sessions the user belongs to) x (at most 10 rounds
- * each), so a sequential UPDATE per changed row is enough.
- */
-async function scrubNameFromRounds(
-  db: D1Database,
-  userId: string,
-  log: (line: string) => void
-): Promise<void> {
+/** Everything the scrub needs that deleting the account destroys. */
+interface ScrubScope {
+  userId: string;
+  name: string | null;
+  sessionIds: string[];
+  survivors: { session_id: string; name: string | null }[];
+}
+
+/** Null when there is no such user. */
+async function loadScrubScope(db: D1Database, userId: string): Promise<ScrubScope | null> {
   const user = await db
     .prepare("SELECT name FROM users WHERE id = ?")
     .bind(userId)
     .first<{ name: string | null }>();
-  if (!user) return;
+  if (!user) return null;
 
-  const { results } = await db
-    .prepare(
-      `SELECT r.id, r.session_id, r.ai_response FROM recommendations r
-       JOIN session_members sm ON sm.session_id = r.session_id
-       WHERE sm.user_id = ?`
-    )
+  const { results: sessions } = await db
+    .prepare("SELECT session_id FROM session_members WHERE user_id = ?")
     .bind(userId)
-    .all<{ id: string; session_id: string; ai_response: string }>();
+    .all<{ session_id: string }>();
 
   const { results: survivors } = await db
     .prepare(
@@ -104,7 +103,39 @@ async function scrubNameFromRounds(
     .bind(userId)
     .all<{ session_id: string; name: string | null }>();
 
-  for (const row of results) {
+  return { userId, name: user.name, sessionIds: sessions.map((row) => row.session_id), survivors };
+}
+
+/**
+ * Removes the user from every persisted round of every session in scope: their
+ * id and name in the tasteMap, and their name in any text the model wrote.
+ * Operates on the parsed document, never on the serialized JSON, so it cannot
+ * rewrite keys. Rounds in `seen` are skipped, and every round handled is added.
+ *
+ * The row set is bounded by (sessions the user belongs to) x (at most 10 rounds
+ * each), so a sequential UPDATE per changed row is enough.
+ */
+async function scrubRounds(
+  db: D1Database,
+  { userId, name: currentName, sessionIds, survivors }: ScrubScope,
+  seen: Set<string>,
+  log: (line: string) => void
+): Promise<void> {
+  const rows: { id: string; session_id: string; ai_response: string }[] = [];
+  for (const ids of chunk(sessionIds, D1_IN_CHUNK_SIZE)) {
+    const { results } = await db
+      .prepare(
+        `SELECT id, session_id, ai_response FROM recommendations
+         WHERE session_id IN (${ids.map(() => "?").join(", ")})`
+      )
+      .bind(...ids)
+      .all<{ id: string; session_id: string; ai_response: string }>();
+    rows.push(...results);
+  }
+
+  for (const row of rows) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
     let doc: MatchingResponse;
     try {
       doc = JSON.parse(row.ai_response) as MatchingResponse;
@@ -116,7 +147,7 @@ async function scrubNameFromRounds(
     const members = Array.isArray(doc?.tasteMap?.members) ? doc.tasteMap.members : [];
     // users.name is refreshed from Google at every sign-in, so the name this
     // round was written with can differ from the current one.
-    const names = [user.name];
+    const names = [currentName];
     for (const member of members) {
       if (member?.userId !== userId) continue;
       names.push(member.name);
@@ -130,7 +161,7 @@ async function scrubNameFromRounds(
       .filter((survivor) => survivor.session_id === row.session_id)
       .map((survivor) => survivor.name ?? "");
     const patterns = namePatterns(
-      names.filter((name) => typeof name === "string").map((name) => name.trim())
+      names.filter((name): name is string => typeof name === "string").map((name) => name.trim())
     );
     const safePatterns = patterns.filter(
       (pattern) => !survivorNames.some((name) => name.search(pattern) !== -1)
@@ -160,7 +191,9 @@ export async function deleteAccount(
   // Before the batch, which anonymizes the session_members join key the scrub
   // needs and deletes the users row the name is read from. It is also the safe
   // failure order: a partial scrub leaves the account undeleted and retryable.
-  await scrubNameFromRounds(db, userId, log);
+  const scope = await loadScrubScope(db, userId);
+  const scrubbedRounds = new Set<string>();
+  if (scope !== null) await scrubRounds(db, scope, scrubbedRounds, log);
 
   const scopes = Object.values(RATE_LIMITS).map((rule) => rule.scope);
 
@@ -185,12 +218,33 @@ export async function deleteAccount(
     db.prepare(
       "UPDATE session_members SET user_id = 'deleted-' || lower(hex(randomblob(4))) WHERE user_id = ?"
     ).bind(userId),
+    // Mood tags can be typed too, so only the app's own survive. The validity
+    // check keeps one unreadable row from making the account undeletable.
     db.prepare(
-      "UPDATE movie_sessions SET initiated_by_user_id = 'deleted', mood_text = '' WHERE initiated_by_user_id = ?"
-    ).bind(userId),
+      `UPDATE movie_sessions SET initiated_by_user_id = 'deleted', mood_text = '',
+         mood_vibes = CASE WHEN json_valid(mood_vibes)
+           THEN (SELECT json_group_array(value) FROM json_each(mood_vibes)
+                 WHERE value IN (SELECT value FROM json_each(?)))
+           ELSE '[]' END
+       WHERE initiated_by_user_id = ?`
+    ).bind(JSON.stringify(ALL_TAGS), userId),
     db.prepare(
       `DELETE FROM rate_limit_log WHERE key = ? AND scope IN (${scopes.map(() => "?").join(", ")})`
     ).bind(userId, ...scopes),
     db.prepare("DELETE FROM users WHERE id = ?").bind(userId),
   ]);
+
+  // A round is refused once one of its people has no users row, so nothing more
+  // can arrive naming them; this catches one stored between the scrub and the
+  // batch. The account is already gone, so a failure is logged, not thrown.
+  if (scope === null) return;
+  try {
+    await scrubRounds(db, scope, scrubbedRounds, log);
+  } catch (err) {
+    logEvent(
+      "scrub_after_deletion_failed",
+      { error: err instanceof Error ? err.name : "unknown", session_count: scope.sessionIds.length },
+      log
+    );
+  }
 }

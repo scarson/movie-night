@@ -310,6 +310,24 @@ describe("deleteAccount — records nobody else shares", () => {
     ]);
   });
 
+  it("drops the mood tags they typed on evenings they started, keeping the presets", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedTwoMemberRound(db, "Alice", round());
+    await seedMovieSession(db, "sess2", "grp1", "u2");
+    await seedMovieSession(db, "sess3", "grp1", "u1");
+    await db.prepare("UPDATE movie_sessions SET mood_vibes = ?").bind('["Cozy","alice\'s birthday week","Drama"]').run();
+    await db.prepare("UPDATE movie_sessions SET mood_vibes = 'not json' WHERE id = 'sess3'").run();
+
+    await deleteAccount(db, "u1");
+
+    const { results } = await db.prepare("SELECT id, mood_vibes FROM movie_sessions ORDER BY id").all();
+    expect(results).toEqual([
+      { id: "sess1", mood_vibes: '["Cozy","Drama"]' },
+      { id: "sess2", mood_vibes: '["Cozy","alice\'s birthday week","Drama"]' },
+      { id: "sess3", mood_vibes: "[]" },
+    ]);
+  });
+
   it("deletes the user's rate-limit rows and nobody else's", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "u1@example.com");
@@ -698,6 +716,64 @@ describe("deleteAccount — scrubbing the deleted name from persisted rounds", (
       .first<{ user_id: string }>();
     expect(member!.user_id).toMatch(/^deleted-[0-9a-f]{8}$/);
     expect(await db.prepare("SELECT id FROM users WHERE id = ?").bind("u1").first()).toBeNull();
+  });
+
+  it("scrubs a round that was stored while the deletion was running", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedTwoMemberRound(db, "Alice Calloway", round());
+    const batch = db.batch.bind(db);
+    db.batch = (async (statements: D1PreparedStatement[]) => {
+      await seedRecommendation(
+        db,
+        "rec-late",
+        "sess1",
+        JSON.stringify(round({ memberNames: ["Alice Calloway", "Bob"], conversational: "Alice, this one is yours." }))
+      );
+      return batch(statements);
+    }) as typeof db.batch;
+
+    await deleteAccount(db, "u1");
+
+    const late = await storedRound(db, "rec-late");
+    expect(JSON.stringify(late)).not.toMatch(/Alice|Calloway|"u1"/);
+    expect(late.conversational).toBe(`${DELETED_USER_LABEL}, this one is yours.`);
+    expect(late.tasteMap.members[1].name).toBe("Bob");
+  });
+
+  it("completes, and logs, when the pass after the deletion fails", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedTwoMemberRound(db, "Alice", round());
+    const { batch, prepare } = { batch: db.batch.bind(db), prepare: db.prepare.bind(db) };
+    db.batch = (async (statements: D1PreparedStatement[]) => {
+      const result = await batch(statements);
+      db.prepare = () => {
+        throw new Error("D1 unavailable");
+      };
+      return result;
+    }) as typeof db.batch;
+    const lines: string[] = [];
+
+    await deleteAccount(db, "u1", (line) => lines.push(line));
+
+    expect(lines.map((line) => JSON.parse(line).event)).toEqual(["scrub_after_deletion_failed"]);
+    expect(await prepare("SELECT id FROM users WHERE id = 'u1'").first()).toBeNull();
+  });
+
+  it.each([
+    ["alice calloway", "Alice"],
+    ["ALICE CALLOWAY", "Alice"],
+    ["anne-marie calloway", "Anne-Marie"],
+  ])("replaces a first name written in title case when the account says %s", async (stored, written) => {
+    const db = createFakeD1(loadMigration());
+    await seedTwoMemberRound(
+      db,
+      stored,
+      round({ memberNames: [stored, "Bob"], conversational: `${written}, this one is yours.` })
+    );
+
+    await deleteAccount(db, "u1");
+
+    expect((await storedRound(db)).conversational).toBe(`${DELETED_USER_LABEL}, this one is yours.`);
   });
 
   it("tolerates an unparseable ai_response row, scrubbing the rest and completing", async () => {
