@@ -306,6 +306,7 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
 | `scrub_unparseable_round`, `scrub_name_shared_with_member` | `src/lib/account.ts` | `recommendationId` | Account deletion scrubbing decisions. |
 | `auth_failed` | `src/app/api/auth/google/callback/route.ts` | `stage`, and where known `message`, `status` (Google's), `google_error` | A sign-in did not finish. `stage` is the same code the landing page's `?error=` carries. A cancelled sign-in is not logged. |
 | `logout_failed` | `src/app/api/auth/logout/route.ts` | `message` | D1 failed during a sign-out: the browser's cookies were cleared, the stored session may still be live. |
+| `profile_titles_unavailable` | `src/app/api/user/profile/route.ts` | `skipped`, `statuses` (distinct TMDB statuses), `message` (first failure with no status) | A profile save answered 200 but dropped titles it could not fetch. `401` in `statuses` means the TMDB token. |
 | `cron_started` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time` | The schedule fired. With no following `cron_refresh` or `cron_failed`, the run died mid-flight — that is the only way to tell it apart from a trigger that was never registered. |
 | `cron_refresh` | `src/lib/cron-handler.ts` | `refreshed`, `fetch_errors`, `write_errors`, `failed_tmdb_ids` (up to 10, omitted when clean) | The weekly run completed. The named ids separate "these titles are gone upstream" from "TMDB is down". |
 | `cron_failed` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time`, `message` | The run threw and was rethrown, so Cloudflare's cron metrics record it as failed. |
@@ -318,8 +319,8 @@ npx wrangler tail --format json | grep -E 'matching_call|cron_|provider_auth_fai
 
 ### Converted, and not yet converted
 
-`logEvent` is used by the auth routes (`auth_failed`, `logout_failed`) and by
-`src/lib/cron-handler.ts` (`cron_started`, `cron_refresh`, `cron_failed`), which
+`logEvent` is used by the auth routes (`auth_failed`, `logout_failed`), the
+profile save (`profile_titles_unavailable`) and `src/lib/cron-handler.ts` (`cron_started`, `cron_refresh`, `cron_failed`), which
 is reached from `worker.ts`. **Every other event above still
 builds its line with `JSON.stringify` by hand.** They already follow the shape,
 so nothing is broken — but they do not get the redaction guard or the field-type

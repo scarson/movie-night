@@ -508,11 +508,18 @@ describe("/api/user/profile", () => {
       return new Response(JSON.stringify(tmdbDetail(id, `Movie ${id}`)), { status: 200 });
     });
     vi.stubGlobal("fetch", fetchStub);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
 
     const { PUT } = await import("./route");
     const response = await PUT(
       await authedPut("u1", validBody({ comfortTitles: [301, 302, 303] }))
     );
+
+    // Only the outage is an operator's business: a deleted title is not a fault.
+    expect(logged.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      { event: "profile_titles_unavailable", skipped: 1, statuses: [503] },
+    ]);
+    logged.mockRestore();
 
     expect(response.status).toBe(200);
     const body = await response.json<Record<string, unknown>>();
@@ -523,6 +530,35 @@ describe("/api/user/profile", () => {
       { tmdbId: 302, reason: "unavailable" },
     ]);
     expect(body.profile).toMatchObject({ comfortTitles: [303] });
+  });
+
+  it("PUT leaves one line, with every distinct cause, when TMDB fails a whole save", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const id = Number(String(input).match(/\/movie\/(\d+)/)![1]);
+        if (id === 403) throw new TypeError("connection reset");
+        return new Response("bad key", { status: 401 });
+      })
+    );
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { PUT } = await import("./route");
+    const response = await PUT(await authedPut("u1", validBody({ comfortTitles: [401, 402, 403] })));
+
+    expect(response.status).toBe(200);
+    expect(logged.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+      {
+        event: "profile_titles_unavailable",
+        skipped: 3,
+        statuses: [401],
+        message: "connection reset",
+      },
+    ]);
+    logged.mockRestore();
   });
 
   it("PUT still saves the rest of the profile when every unknown id fails", async () => {
