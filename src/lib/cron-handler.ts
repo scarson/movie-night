@@ -1,5 +1,5 @@
 // ABOUTME: Weekly cron orchestrator that refreshes streaming availability, popularity,
-// ABOUTME: and vote counts from TMDB for the titles refreshed least recently.
+// ABOUTME: and vote counts from TMDB for the titles it tried least recently.
 import { detailToEnrichment, fetchMovieDetail } from "./tmdb";
 import { sqliteIsoNow } from "./db";
 import { logEvent, type LogSink } from "./log";
@@ -31,11 +31,14 @@ export async function runWeeklyRefresh(
 ): Promise<void> {
   const db = env.DB;
 
+  // Ordered by the last attempt, not the last success: a title that always fails
+  // never advances last_refreshed_at and would sort first on every run. NULLs
+  // sort first, so a title that has never been tried goes ahead of the queue.
   const stale = await db
     .prepare(
       `SELECT tmdb_id, content_type FROM titles
        WHERE last_refresh_attempt_at IS NULL OR last_refresh_attempt_at < ${sqliteIsoNow("-7 days")}
-       ORDER BY last_refreshed_at ASC, popularity DESC
+       ORDER BY last_refresh_attempt_at ASC, popularity DESC
        LIMIT ${STALE_TITLES_LIMIT}`
     )
     .all<StaleTitleRow>();
@@ -107,10 +110,10 @@ export async function runWeeklyRefresh(
     } catch {
       fetchErrors++;
       if (failedIds.length < FAILED_ID_SAMPLE) failedIds.push(row.tmdb_id);
-      // Record that the title was tried. Without this it keeps satisfying the
-      // staleness predicate and re-consumes a slot on every run, starving the
-      // tail of the catalog. last_refreshed_at stays untouched because
-      // asOfNote() renders it to the user.
+      // Record that the title was tried, which sends it to the back of the
+      // queue. Without this it stays at the front and takes a slot on every run,
+      // starving the tail of the catalog. last_refreshed_at stays untouched
+      // because asOfNote() renders it to the user.
       pendingAttempts.push(
         db
           .prepare(
