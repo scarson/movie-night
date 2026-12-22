@@ -110,9 +110,9 @@ export default function PrivacyPage() {
           you ran on your own. Evenings you shared with a group stay in that
           group&apos;s history without you in it: your name is replaced with
           &ldquo;[deleted user]&rdquo;, and whatever was typed about the mood is
-          erased from the ones you started. What the AI wrote about those
-          evenings stays, and so does feedback typed on the picks, with nothing
-          recording who typed it.
+          erased from the ones you started. Feedback typed on the picks is erased
+          from all of them, whoever typed it. What the AI wrote about those
+          evenings stays.
         </p>
       </section>
 

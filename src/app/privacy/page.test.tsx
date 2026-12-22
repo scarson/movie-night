@@ -60,7 +60,7 @@ describe("PrivacyPage", () => {
     const section = screen.getByRole("heading", { name: /deleting your account/i }).closest("section")!;
     expect(section.textContent).not.toMatch(/all of your personal data/i);
     expect(section.textContent).toMatch(/evenings you ran on your own/i);
-    expect(section.textContent).toMatch(/feedback typed on the picks/i);
+    expect(section.textContent).toMatch(/feedback typed on the picks is erased from all of them/i);
   });
 
   it("marks the contact link by more than its color", () => {
