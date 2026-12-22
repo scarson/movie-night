@@ -27,6 +27,14 @@ export function loadMigration(): string {
  */
 export const D1_MAX_BOUND_PARAMS = 100;
 
+/**
+ * The database whose batch() is executing a statement, set only for the
+ * synchronous part of that call. A statement reaches its own database through
+ * any number of wrappers, so asking at execution finds a stray one that
+ * inspecting the object handed to batch() would miss.
+ */
+let batchingDb: DatabaseSync | null = null;
+
 class FakeD1PreparedStatement {
   constructor(
     private readonly db: DatabaseSync,
@@ -52,6 +60,9 @@ class FakeD1PreparedStatement {
   }
 
   async all<T = Record<string, unknown>>(): Promise<{ results: T[]; success: true; meta: Record<string, unknown> }> {
+    if (batchingDb !== null && batchingDb !== this.db) {
+      throw new Error("createFakeD1: batch() received a statement prepared by a different database");
+    }
     const stmt = this.db.prepare(this.sql);
     const rows = stmt.all(...this.params) as T[];
     return { results: rows, success: true, meta: {} };
@@ -106,6 +117,8 @@ export function createFakeD1(migrationSql: string): D1Database {
     // from the connection's own counters instead, so a batched write still
     // reports meta.changes. Going through the statement's public interface
     // also keeps every wrapper (failure injection, recording, seams) working.
+    // A statement prepared by another fake would run against that fake, outside
+    // this transaction, so it is refused and the batch rolls back.
     async batch<T = Record<string, unknown>>(
       statements: D1PreparedStatement[]
     ): Promise<{ results: T[]; success: true; meta: Record<string, unknown> }[]> {
@@ -114,7 +127,10 @@ export function createFakeD1(migrationSql: string): D1Database {
         const results = [];
         for (const statement of statements) {
           const changesBefore = readCounters().total_changes;
-          const { results: rows } = await statement.all<T>();
+          batchingDb = sqliteDb;
+          const execution = statement.all<T>();
+          batchingDb = null;
+          const { results: rows } = await execution;
           const counters = readCounters();
           results.push({
             results: rows,

@@ -82,6 +82,26 @@ describe("createFakeD1", () => {
     expect(rename.meta.changes).toBe(1);
   });
 
+  it("batch() refuses a statement prepared by a different fake, before it writes anything", async () => {
+    const db = createFakeD1(loadMigration());
+    const other = createFakeD1(loadMigration());
+    const insertInto = (target: D1Database, id: string) =>
+      target
+        .prepare("INSERT INTO users (id, google_id, email, name, created_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(id, `g-${id}`, `${id}@example.com`, "Sam", "2026-01-01T00:00:00.000Z");
+    // Wrapped, because a wrapper is how a stray statement most easily hides.
+    const wrappedOther = withFailingStatement(other, { match: "INSERT INTO nothing" });
+
+    for (const stray of [insertInto(other, "u2"), insertInto(wrappedOther, "u3")]) {
+      await expect(db.batch([insertInto(db, "u1"), stray])).rejects.toThrow(
+        "createFakeD1: batch() received a statement prepared by a different database"
+      );
+    }
+
+    expect((await db.prepare("SELECT id FROM users").all()).results).toEqual([]);
+    expect((await other.prepare("SELECT id FROM users").all()).results).toEqual([]);
+  });
+
   it("supports DELETE ... RETURNING (auth refresh-token rotation depends on this)", async () => {
     const db = createFakeD1(loadMigration());
     await db
