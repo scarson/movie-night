@@ -325,6 +325,7 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
 | `auth_failed` | `src/app/api/auth/google/callback/route.ts` | `stage`, and where known `message`, `status` (Google's), `google_error` | A sign-in did not finish. `stage` is the same code the landing page's `?error=` carries. A cancelled sign-in is not logged. |
 | `logout_failed` | `src/app/api/auth/logout/route.ts` | `message` | D1 failed during a sign-out: the browser's cookies were cleared, the stored session may still be live. |
 | `profile_titles_unavailable` | `src/app/api/user/profile/route.ts` | `skipped`, `statuses` (distinct TMDB statuses), `message` (first failure with no status) | A profile save answered 200 but dropped titles it could not fetch. `401` in `statuses` means the TMDB token. |
+| `scrub_after_deletion_failed` | `src/lib/account.ts` | `error`, `session_count` | An account was deleted, but the last pass over its shared evenings failed. A round stored in the moment of the deletion may still name the person. |
 | `cron_started` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time` | The schedule fired. With no following `cron_refresh` or `cron_failed`, the run died mid-flight — that is the only way to tell it apart from a trigger that was never registered. |
 | `cron_refresh` | `src/lib/cron-handler.ts` | `refreshed`, `fetch_errors`, `write_errors`, `failed_tmdb_ids` (up to 10, omitted when clean) | The weekly run completed. The named ids separate "these titles are gone upstream" from "TMDB is down". |
 | `cron_failed` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time`, `message` | The run threw and was rethrown, so Cloudflare's cron metrics record it as failed. |
@@ -353,15 +354,18 @@ npm run smoke                              # defaults to https://movienight.scar
 npm run smoke -- http://127.0.0.1:8787     # or any other origin
 ```
 
-It checks three things and exits non-zero on any failure:
+It checks four things and exits non-zero on any failure:
 
 1. **`GET /` returns 200 and HTML.** A 500 here means watch `npx wrangler tail`
    and reload.
-2. **`GET /api/auth/me` with no cookie returns `401 {"error":"Unauthorized"}`.**
+2. **`GET /` carries the four security headers `next.config.ts` sets.** Missing
+   ones mean `worker.ts` has stopped handing requests to OpenNext's generated
+   worker, whose routing step is what adds them.
+3. **`GET /api/auth/me` with no cookie returns `401 {"error":"Unauthorized"}`.**
    A 200 means the gate is open — do not share the URL. A 500 is what a schema
    behind the code looks like from outside, because `authenticateRequest` runs
    ahead of each route's own error handling; run the preflight.
-3. **A content-hashed `/_next/static/*` asset, discovered from the HTML the site
+4. **A content-hashed `/_next/static/*` asset, discovered from the HTML the site
    just served, carries `Cache-Control: … immutable`.** Record the value it
    prints. `public/_headers` sets this, and the `max-age=0, must-revalidate` it
    corrects has only ever been observed under `wrangler dev` — if production was
@@ -416,6 +420,3 @@ Then, by hand:
   app is the right place to do it — especially the results page, whose meaning
   depends on reading order. It needs a signed-in session, which is why it is
   still open while the rest of the AA queue is closed.
-- **400% zoom (1.4.10 Reflow) is untested**, as is a full sweep of the taste-map
-  person colors across every surface they land on. Neither needs credentials —
-  see `docs/accessibility.md` §Not yet verified.

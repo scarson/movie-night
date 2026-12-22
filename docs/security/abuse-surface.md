@@ -62,8 +62,8 @@ people. "Theoretical" means the attack works but nobody plausibly runs it at thi
 PKCE verifier is bound to the code exchange by Google. Replaying a *used* auth code fails at
 Google. The residual issue is login-CSRF — an attacker planting their own state+verifier in
 a victim's browser so the victim silently signs in as the attacker — which `httpOnly` +
-`SameSite=Lax` makes impractical, and which we have no cross-account data flow to exploit
-anyway. Theoretical at this scale; the concrete gap is only that a failed exchange leaves the
+`SameSite=Lax` makes impractical. The prize would be a victim filling in a profile, or joining
+a group, on the attacker's account. Theoretical at this scale; the concrete gap is only that a failed exchange leaves the
 state cookie live for the rest of its 600 seconds.
 
 ---
@@ -136,6 +136,10 @@ it needs a signed-in Google account and produces no leverage beyond storage cost
 
 **Everything in Tier 3.** Single indexed reads. Limiting them would cost more D1 round trips
 than it saves.
+
+**Request body size, in memory.** JSON routes refuse a body over 64 KB, but OpenNext has read
+the whole of it by then, on every route and before authentication. What bounds the memory is
+Cloudflare's own request size limit. A tighter one belongs in a Cloudflare rule.
 
 **`POST /api/auth/logout`, `GET /api/auth/google`, the OAuth callback, and the junk-refresh-
 cookie read.** All unauthenticated, so the only available key is the IP — see the growth note
