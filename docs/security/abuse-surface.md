@@ -23,9 +23,9 @@ people. "Theoretical" means the attack works but nobody plausibly runs it at thi
 
 | Route | Auth | Cost of one request | What repeating it buys | Bound now |
 |---|---|---|---|---|
-| `POST /api/movie-sessions/[id]/match` | yes | **1–4 Claude Sonnet calls** (2 attempts × `maxRetries: 1`), ~$0.04 typical / ~$0.16 worst case, plus 10 D1 round trips | Drains the shared spend budget. `MONTHLY_MATCH_LIMIT` (2000) is **global**, so one account could burn everyone's allowance in an afternoon; the 10-round session cap was defeated by creating another free session | `RATE_LIMITS.match` — 30 / 24h per user, plus the pre-existing global monthly cap |
+| `POST /api/movie-sessions/[id]/match` | yes | **1–4 Claude Sonnet calls** (2 attempts × `maxRetries: 1`), ~$0.04 typical / ~$0.16 worst case, plus 11 D1 round trips | Drains the shared spend budget. `MONTHLY_MATCH_LIMIT` (2000) is **global**, so one account could burn everyone's allowance in an afternoon; the 10-round session cap was defeated by creating another free session | `RATE_LIMITS.match` — 30 / 24h per user, plus the global monthly cap, which counts rounds asked for |
 | `PUT /api/user/profile` | yes | Up to **50 sequential TMDB detail fetches** + 50 D1 writes; measured ~4.2s even when every fetch fails instantly | Burns TMDB quota against our credentials and holds a Worker open for seconds at a time | `RATE_LIMITS.profileSave` — 20 / 10min per user |
-| `GET /api/titles/search?q=` | yes | 1 unindexed `LIKE '%…%'` scan of `titles`, **+1 TMDB search** whenever fewer than 3 local rows match | Free anonymous TMDB proxy on our API token; a partial query almost always falls through to TMDB | `RATE_LIMITS.titleSearch` — 120 / 10min per user, metered **only on the TMDB half** |
+| `GET /api/titles/search?q=` | yes | 1 unindexed `instr()` scan of `titles`, **+1 TMDB search** unless at least 3 local rows match and one is the exact title | Free anonymous TMDB proxy on our API token; a partial query almost always falls through to TMDB | `RATE_LIMITS.titleSearch` — 120 / 10min per user, metered **only on the TMDB half** |
 
 ### Tier 2 — writes unbounded rows to D1
 
@@ -70,14 +70,16 @@ state cookie live for the rest of its 600 seconds.
 
 ## Limits added
 
-All four rules are per-user (the authenticated user id), counted in `rate_limit_log`, checked
-by `withinRateLimit` and recorded by `recordRateLimitHit`.
+All four rules are per-user (the authenticated user id) and counted in `rate_limit_log`.
+`claimRateLimitSlot` counts and records in one conditional insert, so requests that arrive
+together cannot all read the same count and all be let through. The global monthly cap uses the
+same function under one shared key.
 
 | Rule | Scope | Limit | Why this number |
 |---|---|---|---|
 | `match` | `match` | 30 / 24h | Two full 10-round evenings plus half again for error retries — beyond any real evening's use. Caps one account at ~$1.20/day typical and ~$4.80 worst case, and makes draining the 2000-call monthly budget take a single actor 67 days instead of one afternoon. |
 | `profileSave` | `profile_save` | 20 / 10min | Saving is an explicit button press; 20 per ten minutes is one save every 30 seconds sustained, far above any editing rhythm. Holds one account's novel-id enrichment under 100 TMDB fetches a minute. Repeat saves of the same titles cost nothing — enrichment is a cache fill. |
-| `titleSearch` | `title_search` | 120 / 10min | The picker debounces at 250ms and a person spends ~5 debounced requests per title looked up, so 120 covers ~24 titles searched in a ten-minute stretch — one every 25 seconds, sustained, which nobody types for ten minutes straight. A script sitting on the debounce floor (4 req/s) crosses it in 30 seconds. Ten users all at the ceiling draw 2 TMDB req/s, well inside TMDB's ~50/s guidance. |
+| `titleSearch` | `title_search` | 120 / 10min | The picker debounces at 250ms and a person spends ~5 debounced requests per title looked up, so 120 covers ~24 titles in ten minutes. Someone filling in a long profile can reach that, and then sees catalog matches only. A script sitting on the debounce floor (4 req/s) crosses it in 30 seconds. Ten users all at the ceiling draw 2 TMDB req/s, well inside TMDB's ~50/s guidance. |
 | `groupJoin` | `group_join` | 10 / 10min | Pre-existing, unchanged. Moved verbatim out of `src/lib/groups.ts` onto the shared limiter. |
 
 ### Behaviour when a limit trips
@@ -97,26 +99,22 @@ ask Anthropic, whether or not the answer comes back usable, so a failed round st
 one of the caller's 30. Pinned by a test.
 
 **Only the TMDB half of title search is metered.** A local-catalog hit spends nothing outside
-D1, so it neither counts toward the limit nor pays the limiter's own three round trips. This
+D1, so it neither counts toward the limit nor pays the limiter's own two round trips. This
 is the general rule the other limits follow too: meter the thing you are protecting.
 
 ### What the limiter costs
 
-Each limited request adds three D1 round trips: the count, the insert, and the prune. On the
-match route that is noise against a multi-second model call (the round-trip budget test moved
-from 7 to 10 and the reason is written into the test). On the profile PUT it is noise against
+Each limit adds two D1 round trips: the claim and the prune. The match route claims two, which
+is noise against a multi-second model call (its round-trip budget is pinned by a test). On the profile PUT it is noise against
 up to 50 sequential TMDB fetches. On title search it is only paid by requests that were about
 to make an outbound HTTPS call anyway.
 
-The count could be folded into `getMatchRoundContext`'s existing `db.batch()` to get the
-match route back to 8 round trips. That requires editing `src/lib/movie-sessions.ts`, which
-was owned by another agent during this pass — noted, not done.
-
 ### `rate_limit_log` growth
 
-Every rule is keyed on a user id, so the key space is bounded by the user table. Worst case
-per user is 10 + 30 + 20 + 120 = **180 rows**, and `recordRateLimitHit` prunes that
-(scope, key)'s out-of-window rows on every write. There is no sweeper and none is needed.
+Every per-user rule is keyed on a user id, so the key space is bounded by the user table. Worst case
+per user is 10 + 30 + 20 + 120 = **180 rows**, and `claimRateLimitSlot` prunes that
+(scope, key)'s out-of-window rows on every claim. The monthly cap adds at most its own limit
+(2000 rows), pruned when the month turns. Account deletion removes the user's rows. There is no sweeper and none is needed.
 
 This is the specific reason no limit here is keyed on IP. An IP-keyed rule inverts the
 property: keys become attacker-chosen and unbounded, and because pruning only happens when a
@@ -144,7 +142,7 @@ cookie read.** All unauthenticated, so the only available key is the IP — see 
 above. Cloudflare sits in front of all of them; the platform's own DDoS and rate-limiting
 rules are the right layer for unauthenticated traffic, not a D1 table.
 
-**`GET /api/titles/search`'s local `LIKE '%…%'` scan.** A leading wildcard cannot use an
+**`GET /api/titles/search`'s local `instr()` scan.** A substring match cannot use an
 index, so this is a full scan of `titles` on every query. At ~1,000 rows that is microseconds.
 Worth revisiting if the catalog grows by an order of magnitude, or if the route ever stops
 requiring auth.

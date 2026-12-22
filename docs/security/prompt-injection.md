@@ -5,7 +5,7 @@
 > artifact that lets that gate be closed in an afternoon once an Anthropic key exists.
 >
 > **Scope:** `src/lib/matching.ts` — the only place in the app that assembles a model prompt.
-> Corpus: `src/lib/matching.injection.test.ts`. Prompt version at time of writing: `p1.2`.
+> Corpus: `src/lib/matching.injection.test.ts`. Prompt version: `PROMPT_VERSION` in the same file.
 
 ---
 
@@ -138,7 +138,7 @@ The same note is written into the test file's header so nobody reads a green run
 All four fixes are in `src/lib/matching.ts`.
 
 **F1 — Format characters and C1 controls survived sanitization** (150 failing cases: 10 payloads across all 15 surfaces). The
-sanitizer stripped `[ -]` and collapsed `\s+`. That misses:
+sanitizer stripped `[\x00-\x1f\x7f]` and collapsed `\s+`. That misses:
 
 - **U+0085 NEL**, a C1 control that reads as a line break to plenty of consumers and matches
   neither the C0-and-DEL range nor JavaScript's `\s`.

@@ -5,7 +5,9 @@ correctly and then leaving them scattered across seven research docs, where each
 re-discover them. This is the canonical list. When Sam answers one, record the answer here with a
 date, and update the doc that raised it.
 
-**Last updated:** 2026-08-02.
+**Last updated:** 2026-12-22. The design calls below were each argued both ways in
+`dev/reports/2026-12-22-design-calls-for-change.md` and `-status-quo.md`; the recommendations are the
+orchestrating agent's, after reading both.
 
 ---
 
@@ -13,6 +15,9 @@ date, and update the doc that raised it.
 
 ### 1. Lower `MONTHLY_MATCH_LIMIT` before sharing
 **Raised by:** `docs/security/abuse-surface.md`; arithmetic now in `dev/research/cost-model.md`
+**Update 2026-12-22.** The cap now counts rounds *asked for*. It used to count rounds stored, so a paid
+round that came back unusable was free. One round can still bill up to four calls (a malformed reply is
+retried once, and the SDK retries once inside each attempt). 200 is still the recommendation.
 **Update 2026-08-02.** The missing input is supplied. At the standard rate a round costs **~$0.076**
 (input measured, output assuming the old 3,000-token figure), so the 2000 cap ceilings at
 **$152/month** — $100 until the introductory rate lapses on 2026-08-31, and **$236** if thinking runs
@@ -92,7 +97,12 @@ cost is negligible (~$0.0006/round); instruction-weight dilution is the real cos
 
 ## Design calls
 
-### 5. The genre-chip grid's `ash` borders
+### 5. The genre-chip grid's `ash` borders — **DECIDED 2026-07-27, Sam's veto open**
+**Update 2026-12-22.** DESIGN.md's log row of 2026-07-27 already decides this, names this grid, and records
+a check at 375px and 1280px. What stayed open is whether Sam objects. If the grid is too loud, the
+for-change report offers `#656f82` as a quieter boundary that still clears 3:1 on charcoal.
+**Recommendation:** leave it.
+
 **Raised by:** `dev/handoff-2026-07-28.md`, screenshots in `dev/reports/screenshots/`
 Raising every interactive border `slate` → `ash` is WCAG-conformant (verified) but a real visual change
 to a deliberately quiet design. Corrected facts since it was first raised: the grid is **30 chips**
@@ -100,6 +110,12 @@ to a deliberately quiet design. Corrected facts since it was first raised: the g
 not midnight (6.21:1). Fallback if too loud: a mid-tone token, now a one-line edit.
 
 ### 6. The skipped-titles notice colour
+**Update 2026-12-22.** Both reviews measured the notice as identical to the footer's Privacy link: same
+amber, 14px, weight 400, no underline. That undoes the "type treatment" theory below. The larger defect
+was position: on the solo ritual it rendered at y=1766 in an 812px viewport. The position is fixed; the
+colour is still Sam's. **Recommendation:** cream at the two notices, and leave `mood-screen.tsx:140`,
+which shows a selection rather than a warning.
+
 **Raised by:** PR #29, sharpened by `dev/reports/design-qa.md` (queue item 7)
 The notice uses `text-amber`. DESIGN.md maps `--warning` to amber, and the concern was that every
 other `text-amber` is a link, so it may read as interactive. `text-cream` is the one-line alternative.
@@ -115,6 +131,12 @@ session-summary line at `mood-screen.tsx:140`. Whatever is decided has to cover 
 first named only two; an independent review caught the miscount.)
 
 ### 7. The `users.name` scrub collateral
+**Update 2026-12-22.** The research assumed each stored summary could be matched to its owner by userId.
+It could not: the model was never told any userId, so deletion often left the name in place. The server
+now assigns ids and names, and deletion walks every string. The collateral below is unchanged for a
+full name, and narrower for a first name, which is matched case-sensitively and skipped when a remaining
+member shares it. Render-time names remain the better end state, and are still free of a backfill.
+
 **Raised by:** `dev/research/2026-08-01-name-scrub-collateral.md`
 Account deletion does word-boundary replacement of the departing user's display name across stored
 prose. A user named Will, Grace or May rewrites that word throughout prose in every group that invited
@@ -202,6 +224,13 @@ fourth control level extends DESIGN.md's decisions log rather than applying it. 
 `destructiveButtonClasses` + a compact sibling, pinned like the other four.
 
 ### 15. Is the `PhasedLoading` gap a defect against the spec, or a reading of it?
+**Update 2026-12-22.** Not a defect; the opposed review agrees reading (b) is what was built and tested.
+But the last line appears at 2.8s, and a hung call can hold it for about 90s (reasoned from a 45s timeout
+and one SDK retry), where a still screen looks like a crash. **Recommendation:** two holding lines, at 8s
+and 20s, then nothing more, and the matching DESIGN.md sentence. That bounds announcements at six. The
+wording and timing are guesses until `latency_ms` from real calls exists. Keyboard focus falling to
+`<body>` during the wait was a defect and is fixed.
+
 **Raised by:** picking up priority-queue item 3, 2026-08-02 — **read this before implementing that item.**
 The queue says to *"frame it as a defect against a written spec, not a feature request"*. That framing
 should be checked before it is acted on, because the spec sentence is ambiguous and the defect reading
@@ -231,11 +260,61 @@ chosen has to be bounded in announcements, not just calm to look at.
 cheapest outcome is discovering there is nothing to fix.
 
 ### 13. Should the pre-results screens adopt the per-kind error headings?
+**Update 2026-12-22.** The claim below that no screen offers a doomed retry was false: a person who had
+left the group got one. That is fixed, as is the `monthly_cap` heading, which implied tomorrow would work.
+What remains is voice. **Recommendation:** adopt them; "Not tonight, apparently" sits above "Try again" on
+five kinds, and focus lands on the heading first. Keep that line for `daily_limit`, where it is true. If
+adopted, reword `thin_results`, whose heading repeats its body.
+
 **Raised by:** PR for queue item 6
 The error *behaviour* is now consistent across all three screens — no screen offers a retry that cannot
 succeed. Only the heading differs: `/results` names the failure ("That's today's last round",
 "You've left this group"), while `/ritual` and `/quick` keep their own "Not tonight, apparently" for
 every kind. Deliberately left alone: that heading is voice, not correctness. One-line change either way.
+
+### 16. DESIGN.md specifies a tab bar and side nav that do not exist
+**Raised by:** `dev/reports/mobile-qa.md`; argued both ways 2026-12-22
+§Layout requires a bottom tab bar and a side nav, and gives the tab bar the app's only shadow. The Phase 1
+plan specified a top bar instead, which is what shipped, and nobody recorded the conflict. An agent that
+follows DESIGN.md to the letter would build the wrong thing. **Recommendation:** do not build them for
+three destinations. Change §Layout to "a minimal top bar (wordmark, account menu) at every width", delete
+the shadow line, and log a trigger to reopen: a fourth top-level destination, most likely watch history.
+
+### 17. How should the ritual's first step get to Continue?
+**Raised by:** `dev/reports/mobile-qa.md`; argued both ways 2026-12-22
+Continue sits at about y=2700 on a 375px phone with an empty profile and lower with a saved one, after 82
+or more tab stops, on a step where every field is optional. **Recommendation:** make the action row
+sticky, with the save error inside it, only above 480px of viewport height, and with
+`scroll-padding-bottom`. Without that padding 22 focus stops are hidden behind the bar, which fails WCAG
+2.4.11. The smaller alternative is a second Continue at the top for people with a saved profile. The two
+overlap, so neither is built.
+
+## Product rules the December hunt could not settle
+
+### 18. Is "show me something different" a hard rule?
+From round 2 the prompt now names what was already shown and asks for films that were not. That is a
+preference: a film can come back if little else fits. A hard filter would guarantee novelty, and would
+sometimes return weaker picks or none. **Recommendation:** keep the preference, and look at it again once
+the live eval that counts repeats has run.
+
+### 19. Who may read a group's rounds after leaving, and does the invite code change?
+Someone who leaves keeps read access to rounds they took part in, including later rounds of the same
+evening. The invite code never changes, so they can also rejoin at will. Matching no longer uses their
+profile. **Recommendation:** rotate the code when someone leaves, and stop their access at the round they
+left on. Both change what "leave" means, so they are Sam's.
+
+### 20. Should streaming services influence the picks?
+The profile asks for them under "Where you can actually watch tonight", and the prompt lists each member's
+services. But no rule says to use them, and the candidate lines carry no availability, so the model cannot
+act on them except by guessing. **Recommendation:** add availability to the candidate lines and ask for a
+preference, not a filter: the data is up to five weeks old and a couple's services differ. It costs input
+on every round (200 candidates), so measure that first with `scripts/measure-prompt.mts`.
+
+### 21. A match whose response is lost is billed twice
+If the connection drops after the model answers, the round is stored but the browser shows a failure, and
+"Try again" pays for another. **Recommendation:** have the retry check for a round it has not seen before
+asking for one. It is a small change to the results flow, held back because it touches how rounds are
+counted.
 
 ---
 
