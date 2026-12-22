@@ -9,7 +9,7 @@ import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk
 import { createFakeD1, loadMigration, withFailingStatement, injectedFailureCount } from "@/test/fake-d1";
 import { apiMessage, modelReply, type ModelReply } from "@/test/model-reply";
 import { recordStatements } from "@/test/statement-recorder";
-import { createJWT } from "@/lib/auth";
+import { createJWT, sha256 } from "@/lib/auth";
 import { createMovieSession, insertRecommendation } from "@/lib/movie-sessions";
 import { deleteAccount } from "@/lib/account";
 import { leaveGroup } from "@/lib/groups";
@@ -340,6 +340,54 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       .first<{ removed_tmdb_ids: string; kept_tmdb_ids: string }>();
     expect(JSON.parse(row!.removed_tmdb_ids)).toEqual([603]);
     expect(JSON.parse(row!.kept_tmdb_ids)).toEqual([27205]);
+  });
+
+  it("leaves the refresh token unspent, because the reply can take longer than its grace", async () => {
+    // Rotating here would send the replacement only when the model answers. By
+    // then the old token's 30 seconds are over, and a second tab is signed out.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    await db
+      .prepare(
+        "INSERT INTO sessions (token_hash, user_id, expires_at, created_at) VALUES (?, 'u1', ?, ?)"
+      )
+      .bind(
+        await sha256("refresh"),
+        new Date(Date.now() + 86_400_000).toISOString(),
+        new Date().toISOString()
+      )
+      .run();
+    stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const { POST } = await import("./route");
+    const response = await POST(
+      new NextRequest(`https://example.com/api/movie-sessions/${sessionId}/match`, {
+        method: "POST",
+        headers: { cookie: "mn-refresh=refresh", "content-type": "application/json" },
+        body: "{}",
+      }),
+      { params: Promise.resolve({ id: sessionId }) }
+    );
+    logSpy.mockRestore();
+
+    expect(response.status).toBe(200);
+    expect(response.headers.getSetCookie()).toEqual([]);
+    const { results } = await db.prepare("SELECT rotated_at FROM sessions").all();
+    expect(results).toEqual([{ rotated_at: null }]);
+  });
+
+  it("refuses a body too large to be a real request, before spending anything", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+
+    const response = await postMatch(sessionId, "u1", { padding: "x".repeat(70_000) });
+
+    expect(response.status).toBe(413);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("tells the model what it already showed when nothing was rated", async () => {

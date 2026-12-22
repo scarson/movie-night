@@ -13,6 +13,7 @@ import {
   type MatchingErrorKind,
 } from "@/lib/matching";
 import { isGroupMember } from "@/lib/groups";
+import { readJsonObject } from "@/lib/json-body";
 import { logEvent } from "@/lib/log";
 import { RATE_LIMITS, claimRateLimitSlot, monthlyMatchLimit } from "@/lib/rate-limit";
 import {
@@ -64,22 +65,19 @@ function validateBody(body: Record<string, unknown>): string | null {
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { env } = await getCloudflareContext();
   const db = env.DB;
-  const { user, headers } = await authenticateRequest(request, db, env.JWT_SECRET);
+  const { user, headers } = await authenticateRequest(request, db, env.JWT_SECRET, { rotate: false });
   if (!user) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
   }
 
   const { id } = await params;
 
-  let body: Record<string, unknown>;
-  try {
-    const parsed = await request.json();
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("body must be a JSON object");
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return withAuthHeaders(NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }), headers);
+  const { body, refusal } = await readJsonObject(request);
+  if (refusal !== null) {
+    return withAuthHeaders(
+      NextResponse.json({ error: refusal.error }, { status: refusal.status }),
+      headers
+    );
   }
   const validationError = validateBody(body);
   if (validationError) {
