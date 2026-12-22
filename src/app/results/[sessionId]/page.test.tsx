@@ -410,8 +410,8 @@ describe("results page", () => {
   });
 
   it("withholds a retry once the month's budget is spent", async () => {
-    // The cap counts `recommendations` rows since the 1st of the UTC month, and
-    // a refusal writes no row — so the count a retry is measured against cannot
+    // The cap counts rounds asked for since the 1st of the UTC month, and a
+    // refusal is not counted — so the count a retry is measured against cannot
     // move until the month rolls over or an operator raises the limit. It is the
     // same shape as `daily_limit`, over a longer window; only `rate_limited`,
     // the provider's own 429, is the momentary one.
@@ -420,7 +420,7 @@ describe("results page", () => {
       match: {
         status: 429,
         body: {
-          error: "We're getting a lot of requests right now, try again later",
+          error: "The app has used up its matches for now. That's on us, not you.",
           kind: "monthly_cap",
         },
       },
@@ -432,7 +432,10 @@ describe("results page", () => {
     });
     await settleNarrative();
 
-    expect(screen.getByRole("alert").textContent).toContain("a lot of requests");
+    expect(screen.getByRole("alert").textContent).toContain("used up its matches");
+    // The provider's momentary 429 may say everyone picked tonight. This one
+    // lasts until the month turns, so it must not suggest tomorrow will do.
+    expect(screen.queryByText("Everyone picked tonight")).toBeNull();
     expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
   });
 

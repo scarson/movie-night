@@ -33,6 +33,15 @@ describe("PhasedLoading", () => {
     expect(region?.getAttribute("aria-live")).toBe("polite");
   });
 
+  it("takes focus, because the button that started the wait is gone", () => {
+    // Focus left on an unmounted button falls to <body>, and a keyboard or
+    // screen-reader user restarts from the top of the page.
+    render(<PhasedLoading done={false} />);
+    expect(document.activeElement).toBe(screen.getByText(PHASES[0]).closest("[aria-live]"));
+    advance(900);
+    expect(document.activeElement).toBe(screen.getByText(PHASES[1]).closest("[aria-live]"));
+  });
+
   it("advances every 900ms while waiting and holds on the last phase", () => {
     render(<PhasedLoading done={false} />);
     expect(screen.getByText(PHASES[0])).toBeDefined();

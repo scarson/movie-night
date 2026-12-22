@@ -33,7 +33,7 @@ export const ERROR_FRAMING = new Map<string, ErrorFraming>([
   // counts rounds asked for since the 1st of the UTC month, so the number a
   // retry is measured against cannot move until the month rolls over or an
   // operator raises the limit.
-  ["monthly_cap", { heading: "Everyone picked tonight", retry: false }],
+  ["monthly_cap", { heading: "We're out of matches for now", retry: false }],
   ["malformed", { heading: "That came back garbled", retry: true }],
   [
     "thin_results",

@@ -188,7 +188,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     if (!(await claimRateLimitSlot(db, monthlyMatchLimit(monthlyLimit), "all"))) {
       return withAuthHeaders(
         NextResponse.json(
-          { error: "We're getting a lot of requests right now, try again later", kind: "monthly_cap" },
+          { error: "The app has used up its matches for now. That's on us, not you.", kind: "monthly_cap" },
           { status: 429 }
         ),
         headers
