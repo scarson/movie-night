@@ -121,12 +121,15 @@ export async function GET(request: NextRequest) {
   try {
     // instr() rather than LIKE: D1 rejects a LIKE pattern over 50 bytes, which a
     // long title exceeds, and instr() has no wildcards to escape. lower() folds
-    // ASCII only, as LIKE does, so an accented letter must match in case.
+    // ASCII only, as LIKE does, so an accented letter must match in case. The
+    // exact title and then prefixes come first because "Her" or "It" is already
+    // the most specific query there is for a film whose name others contain.
     const { results: localRows } = await db
       .prepare(
         `SELECT tmdb_id, title, year, poster_path FROM titles
-         WHERE content_type = 'movie' AND instr(lower(title), lower(?)) > 0
-         ORDER BY popularity DESC LIMIT ?`
+         WHERE content_type = 'movie' AND instr(lower(title), lower(?1)) > 0
+         ORDER BY lower(title) = lower(?1) DESC, instr(lower(title), lower(?1)) = 1 DESC, popularity DESC
+         LIMIT ?2`
       )
       .bind(query, LOCAL_LIMIT)
       .all<{ tmdb_id: number; title: string; year: number | null; poster_path: string | null }>();
@@ -138,22 +141,29 @@ export async function GET(request: NextRequest) {
       posterPath: row.poster_path,
     }));
 
+    // Three substring hits say nothing about whether the film asked for is among
+    // them, so TMDB is consulted until the catalog holds the exact title too.
+    const isExactTitle = (summary: SearchSummary) => summary.title.toLowerCase() === query.toLowerCase();
+    const needsTmdb = results.length < TMDB_FALLBACK_THRESHOLD || !results.some(isExactTitle);
+
     // Metered here rather than at the top of the handler, so the limit bounds
     // exactly what it protects — our TMDB credentials — and a local-catalog
     // hit, which spends nothing outside D1, never counts toward it or pays for
     // the counting. Over the limit the picker degrades to local results, the
     // same shape it already shows during a TMDB outage.
-    if (results.length < TMDB_FALLBACK_THRESHOLD && (await withinRateLimit(db, RATE_LIMITS.titleSearch, user.userId))) {
+    if (needsTmdb && (await withinRateLimit(db, RATE_LIMITS.titleSearch, user.userId))) {
       await recordRateLimitHit(db, RATE_LIMITS.titleSearch, user.userId);
       try {
         const tmdbResults = searchResultsToSummaries(await searchMovies(query, env.TMDB_API_TOKEN));
         const seen = new Set(results.map((r) => r.tmdbId));
         for (const summary of tmdbResults) {
-          if (results.length >= LOCAL_LIMIT) break;
           if (seen.has(summary.tmdbId)) continue;
           seen.add(summary.tmdbId);
           results.push(summary);
         }
+        // Ranked before the cut, or a full page of local hits would drop the match.
+        results.sort((a, b) => Number(isExactTitle(b)) - Number(isExactTitle(a)));
+        results.splice(LOCAL_LIMIT);
       } catch (err) {
         // A live-search outage shouldn't break local search; log and continue.
         console.error("GET /api/titles/search TMDB fallback:", err);

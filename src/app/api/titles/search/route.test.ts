@@ -158,6 +158,22 @@ describe("GET /api/titles/search", () => {
     }
   });
 
+  it("ranks an exact title first, then prefixes, then popularity", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1");
+    for (let i = 1; i <= 10; i++) await seedTitle(db, i, `Brother Bear ${i}`, 100 + i);
+    await seedTitle(db, 20, "Hercules", 60);
+    await seedTitle(db, 21, "Hereditary", 70);
+    await seedTitle(db, 22, "Her", 5);
+    const fetchStub = stubTmdbSearch([]);
+
+    const body = await (await search("her")).json<{ results: Array<{ tmdbId: number }> }>();
+
+    expect(body.results.map((r) => r.tmdbId)).toEqual([22, 21, 20, 10, 9, 8, 7, 6, 5, 4]);
+    expect(fetchStub).not.toHaveBeenCalled();
+  });
+
   it("matches the local catalog case-insensitively, ordered by popularity, capped at 10", async () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
@@ -170,6 +186,23 @@ describe("GET /api/titles/search", () => {
     const body = await (await search("alien")).json<{ results: Array<{ tmdbId: number }> }>();
     expect(body.results).toHaveLength(10);
     expect(body.results[0]).toEqual({ tmdbId: 1, title: "ALIEN Part 1", year: 2020, posterPath: "/p.jpg" });
+  });
+
+  it("asks TMDB when no local hit is the exact title, and puts TMDB's exact match first", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1");
+    // A full page of substring hits, so an appended match would be cut off.
+    for (let i = 1; i <= 12; i++) await seedTitle(db, i, `Split ${i}`, 100 - i);
+    const fetchStub = stubTmdbSearch([
+      { id: 500, title: "It Follows" },
+      { id: 346364, title: "It" },
+    ]);
+
+    const body = await (await search("it")).json<{ results: Array<{ tmdbId: number }> }>();
+
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    expect(body.results.map((r) => r.tmdbId)).toEqual([346364, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
 
   it("does not call TMDB when 3+ local hits include the exact title", async () => {
