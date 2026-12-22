@@ -285,6 +285,26 @@ describe("selectCandidates", () => {
     expect(result[199].tmdbId).toBe(200);
   });
 
+  it("counts the titles members reference towards the 200", async () => {
+    const db = createFakeD1(loadMigration());
+    const rows: string[] = [];
+    for (let i = 1; i <= 260; i++) {
+      rows.push(
+        `(${i}, 'movie', 'Bulk ${i}', 2020, '["Drama"]', 'Synopsis.', ${1000 - i}, '2026-01-01T00:00:00.000Z')`
+      );
+    }
+    await db.exec(
+      `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, popularity, created_at) VALUES ${rows.join(",")}`
+    );
+
+    const profiles = [{ comfortTitles: [255, 256], watchlist: [257], dealbreakers: [] }];
+    const result = await selectCandidates(db, profiles, false, new Set());
+
+    expect(result).toHaveLength(200);
+    // The three displace the least popular of the pool, not each other.
+    expect(result.slice(196).map((t) => t.tmdbId)).toEqual([197, 255, 256, 257]);
+  });
+
   it("excludes removed ids from the candidate pool", async () => {
     const db = createFakeD1(loadMigration());
     for (let i = 1; i <= 20; i++) await seedTitle(db, i, `Title ${i}`, { popularity: 100 - i });
@@ -744,6 +764,7 @@ describe("buildMatchingPrompt", () => {
       expect(weightLine).not.toContain("Ben");
       expect(weightLine).not.toContain("Cleo");
       expect(weightLine).toContain("apply silently");
+      expect(weightLine).toContain("Never surface this weighting in any output");
       expect(user.toLowerCase()).not.toContain("rough day");
     });
   });
@@ -1263,6 +1284,18 @@ describe("runMatching", () => {
 
     await expect(
       runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log })
+    ).rejects.toMatchObject({ kind: "malformed" });
+    expect(created).toHaveLength(2);
+  });
+
+  it.each(["max_tokens", "refusal"])("never uses the answer in a turn that stopped on %s, however complete it looks", async (stopReason) => {
+    const complete = modelReply(validResponse([1, 2, 3]));
+    const { factory, created } = fakeClientFactory([
+      (params) => ({ ...complete(params), stop_reason: stopReason }) as Message,
+    ]);
+
+    await expect(
+      runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log: vi.fn() })
     ).rejects.toMatchObject({ kind: "malformed" });
     expect(created).toHaveLength(2);
   });
