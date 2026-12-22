@@ -1,6 +1,39 @@
-// ABOUTME: Pure helpers for the TMDB seed script — SQL statement construction and
-// ABOUTME: .dev.vars parsing — split out from scripts/seed.ts so they're unit-testable.
+// ABOUTME: Pure helpers for the TMDB seed script — argument handling, SQL statement construction
+// ABOUTME: and .dev.vars parsing — split out from scripts/seed.ts so they're unit-testable.
 import type { StreamingInfo } from "../src/lib/tmdb";
+import { DATABASE_NAME, type Target } from "./preflight-lib";
+
+const DEFAULT_PAGES = 50;
+
+export interface SeedArgs {
+  pages: number;
+  /** Which database to apply the SQL to, or null to only write the file. */
+  target: Target | null;
+}
+
+export function parseSeedArgs(argv: string[]): SeedArgs {
+  let pages = DEFAULT_PAGES;
+  const pagesFlag = argv.indexOf("--pages");
+  if (pagesFlag !== -1) {
+    const parsed = Number.parseInt(argv[pagesFlag + 1] ?? "", 10);
+    if (Number.isFinite(parsed) && parsed > 0) pages = parsed;
+  }
+
+  const local = argv.includes("--local");
+  const remote = argv.includes("--remote");
+  if (local && remote) throw new Error("--local and --remote are mutually exclusive");
+
+  return { pages, target: local ? "local" : remote ? "remote" : null };
+}
+
+/**
+ * The npx arguments that apply scripts/seed.sql. The target is always spelled
+ * out: wrangler runs an unflagged `d1 execute` against the local database and
+ * exits 0, which reads as a successful production seed.
+ */
+export function wranglerSeedArgs(target: Target): string[] {
+  return ["wrangler", "d1", "execute", DATABASE_NAME, `--${target}`, "--file=scripts/seed.sql"];
+}
 
 export interface SeedTitle {
   tmdbId: number;

@@ -14,34 +14,13 @@ import {
   type TitleEnrichment,
   type TitleFields,
 } from "../src/lib/tmdb";
-import { parseDevVars, titleToInsertStatement } from "./seed-lib";
+import { parseDevVars, parseSeedArgs, titleToInsertStatement, wranglerSeedArgs, type SeedArgs } from "./seed-lib";
 
-const DEFAULT_PAGES = 50;
 const THROTTLE_MS = 50;
 const PROGRESS_INTERVAL = 25;
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
-}
-
-function parseArgs(argv: string[]): { pages: number; local: boolean; remote: boolean } {
-  let pages = DEFAULT_PAGES;
-  let local = false;
-  let remote = false;
-
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--pages") {
-      const parsed = argv[i + 1] ? Number.parseInt(argv[i + 1], 10) : Number.NaN;
-      if (Number.isFinite(parsed) && parsed > 0) pages = parsed;
-      i++;
-    } else if (argv[i] === "--local") {
-      local = true;
-    } else if (argv[i] === "--remote") {
-      remote = true;
-    }
-  }
-
-  return { pages, local, remote };
 }
 
 /** Resolves TMDB_API_TOKEN from process.env, falling back to a `.dev.vars` KEY=VALUE parse (tsx does not load .dev.vars automatically, unlike Wrangler). Aborts with a clear message if neither source has it. */
@@ -69,7 +48,14 @@ function abortOn401(err: unknown): void {
 }
 
 async function main(): Promise<void> {
-  const { pages: pageCount, local, remote } = parseArgs(process.argv.slice(2));
+  let args: SeedArgs;
+  try {
+    args = parseSeedArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`${(err as Error).message}\nUsage: npx tsx scripts/seed.ts [--local | --remote] [--pages N]`);
+    process.exit(2);
+  }
+  const { pages: pageCount, target } = args;
   const token = resolveToken();
 
   console.log(`Seeding from TMDB: fetching ${pageCount} discover page(s)...`);
@@ -131,8 +117,8 @@ async function main(): Promise<void> {
   writeFileSync(outputPath, statements.join("\n") + "\n", "utf-8");
   console.log(`Wrote ${statements.length} INSERT statement(s) to ${outputPath}`);
 
-  if (local || remote) {
-    const wranglerArgs = ["wrangler", "d1", "execute", "movie-night-db", ...(local ? ["--local"] : []), "--file=scripts/seed.sql"];
+  if (target) {
+    const wranglerArgs = wranglerSeedArgs(target);
     console.log(`Running: npx ${wranglerArgs.join(" ")}`);
     const result = spawnSync("npx", wranglerArgs, { stdio: "inherit" });
     if (result.status !== 0) {
