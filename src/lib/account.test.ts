@@ -509,7 +509,7 @@ describe("deleteAccount — scrubbing the deleted name from persisted rounds", (
       expect(doc.tasteMap.members[1].name).toBe("Alice Jones");
       expect(lines.map((line) => JSON.parse(line))).toContainEqual({
         event: "scrub_name_shared_with_member",
-        recommendationId: "rec1",
+        recommendation_id: "rec1",
       });
     });
   });
@@ -599,7 +599,7 @@ describe("deleteAccount — scrubbing the deleted name from persisted rounds", (
     expect(doc.conversational).toBe("Sam and sam are the same word tonight.");
     expect(lines.map((line) => JSON.parse(line))).toContainEqual({
       event: "scrub_name_shared_with_member",
-      recommendationId: "rec1",
+      recommendation_id: "rec1",
     });
   });
 
@@ -675,7 +675,7 @@ describe("deleteAccount — scrubbing the deleted name from persisted rounds", (
     expect(doc.tasteMap.members[0].name).toBe(DELETED_USER_LABEL);
     expect(lines.map((line) => JSON.parse(line))).toContainEqual({
       event: "scrub_unparseable_round",
-      recommendationId: "rec-corrupt",
+      recommendation_id: "rec-corrupt",
     });
     const corrupt = await db
       .prepare("SELECT ai_response FROM recommendations WHERE id = ?")

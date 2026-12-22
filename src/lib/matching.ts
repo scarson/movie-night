@@ -6,6 +6,7 @@ import { APIError, APIConnectionError } from "@anthropic-ai/sdk";
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import { GENRE_TAG_TO_TMDB, GENRE_TAGS } from "@/config/tags";
 import { parseJsonColumn, chunk, D1_IN_CHUNK_SIZE } from "@/lib/db";
+import { logEvent } from "@/lib/log";
 import { matchingResponseSchema, type MatchingResponse, type Recommendation } from "@/types/matching";
 
 export const PROMPT_VERSION = "p1.4";
@@ -55,11 +56,14 @@ const KIND_MESSAGES: Record<MatchingErrorKind, string> = {
 
 export class MatchingError extends Error {
   readonly kind: MatchingErrorKind;
+  /** The ids that failed validation, when they are why the reply was refused. */
+  readonly droppedIds: number[];
 
-  constructor(kind: MatchingErrorKind, message?: string) {
-    super(message ?? KIND_MESSAGES[kind]);
+  constructor(kind: MatchingErrorKind, droppedIds: number[] = []) {
+    super(KIND_MESSAGES[kind]);
     this.name = "MatchingError";
     this.kind = kind;
+    this.droppedIds = droppedIds;
   }
 }
 
@@ -617,7 +621,7 @@ export function parseMatchingResponse(text: string, validTmdbIds: Set<number>): 
   }
 
   if (recommendations.length < MIN_SURVIVING_RECOMMENDATIONS) {
-    throw new MatchingError("thin_results");
+    throw new MatchingError("thin_results", droppedIds);
   }
 
   // The prompt asks for descending matchScore and ranked-list.tsx prints array
@@ -715,7 +719,7 @@ export async function callClaude(
       if (err.status === 401 || err.status === 403) {
         // A revoked or rotated key is an operator condition. This line is the
         // only signal that distinguishes it from any other server-side failure.
-        console.error(JSON.stringify({ event: "provider_auth_failed", status: err.status }));
+        logEvent("provider_auth_failed", { status: err.status }, console.error);
         throw new MatchingError("provider_auth");
       }
       if (err.status === 429) throw new MatchingError("rate_limited");
@@ -767,7 +771,8 @@ export interface RunMatchingOptions {
  * Full matching flow: build prompt, call Claude, parse. Retries exactly once
  * on a malformed response (bad stop_reason, missing text block, or unparseable
  * JSON); all other error kinds propagate immediately. Emits one structured
- * matching_call log line per completed API call.
+ * line per API call: matching_call if a reply came back, provider_call_failed
+ * if none did.
  */
 export async function runMatching(options: RunMatchingOptions): Promise<MatchingResponse> {
   const { env, input, context, clientFactory = defaultClientFactory, log = console.log } = options;
@@ -777,8 +782,23 @@ export async function runMatching(options: RunMatchingOptions): Promise<Matching
   const MAX_ATTEMPTS = 2;
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     const startedAt = Date.now();
-    const call = await callClaude(env, prompt, clientFactory);
-    const latencyMs = Date.now() - startedAt;
+    const callFields = () => ({
+      group_id: context.groupId,
+      session_id: context.sessionId,
+      round: context.round,
+      model: MATCHING_MODEL,
+      prompt_version: PROMPT_VERSION,
+      latency_ms: Date.now() - startedAt,
+    });
+    let call: ClaudeCallResult;
+    try {
+      call = await callClaude(env, prompt, clientFactory);
+    } catch (err) {
+      const kind = err instanceof MatchingError ? err.kind : "unexpected";
+      logEvent("provider_call_failed", { ...callFields(), failure: kind }, log);
+      throw err;
+    }
+    const completedCallFields = callFields();
 
     let parsed: ParsedMatching | null = null;
     let failure: MatchingError | null = null;
@@ -794,22 +814,20 @@ export async function runMatching(options: RunMatchingOptions): Promise<Matching
       }
     }
 
-    log(
-      JSON.stringify({
-        event: "matching_call",
-        group_id: context.groupId,
-        session_id: context.sessionId,
-        round: context.round,
+    logEvent(
+      "matching_call",
+      {
+        ...completedCallFields,
         member_count: input.members.length,
         candidate_count: input.candidates.length,
-        model: MATCHING_MODEL,
-        prompt_version: PROMPT_VERSION,
-        latency_ms: latencyMs,
         tokens_in: call.inputTokens,
         tokens_out: call.outputTokens,
+        stop_reason: call.stopReason,
         response_valid: parsed !== null,
-        dropped_ids: parsed?.droppedIds ?? [],
-      })
+        failure: failure?.kind,
+        dropped_ids: parsed?.droppedIds ?? failure?.droppedIds ?? [],
+      },
+      log
     );
 
     if (parsed) return parsed.response;

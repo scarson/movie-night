@@ -13,6 +13,7 @@ import {
   type MatchingErrorKind,
 } from "@/lib/matching";
 import { isGroupMember } from "@/lib/groups";
+import { logEvent } from "@/lib/log";
 import { RATE_LIMITS, claimRateLimitSlot, monthlyMatchLimit } from "@/lib/rate-limit";
 import {
   getSessionForMember,
@@ -131,14 +132,11 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const shownIds = new Set(shownRounds.flat());
     const acceptedRemovedIds = removedTmdbIds.filter((tmdbId) => shownIds.has(tmdbId));
     if (acceptedRemovedIds.length !== removedTmdbIds.length) {
-      console.log(
-        JSON.stringify({
-          event: "removed_ids_filtered",
-          session_id: id,
-          submitted: removedTmdbIds.length,
-          accepted: acceptedRemovedIds.length,
-        })
-      );
+      logEvent("removed_ids_filtered", {
+        session_id: id,
+        submitted: removedTmdbIds.length,
+        accepted: acceptedRemovedIds.length,
+      });
     }
 
     // This round's removals lead: the prompt's exclusion list is capped from the
@@ -242,15 +240,16 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       // Ids and counts only. The response carries member names, per-member taste
       // summaries and the conversational write-up, and invocation logs are
       // retained — this is enough to identify and re-run the round, no more.
-      console.error(
-        JSON.stringify({
-          event: "round_persist_failed",
+      logEvent(
+        "round_persist_failed",
+        {
           session_id: id,
           round,
           tmdb_ids: recommendedIdList,
           prompt_version: PROMPT_VERSION,
           message: String(err),
-        })
+        },
+        console.error
       );
       throw err;
     }

@@ -109,7 +109,7 @@ async function scrubNameFromRounds(
     try {
       doc = JSON.parse(row.ai_response) as MatchingResponse;
     } catch {
-      logEvent("scrub_unparseable_round", { recommendationId: row.id }, log);
+      logEvent("scrub_unparseable_round", { recommendation_id: row.id }, log);
       continue;
     }
 
@@ -136,7 +136,7 @@ async function scrubNameFromRounds(
       (pattern) => !survivorNames.some((name) => name.search(pattern) !== -1)
     );
     if (safePatterns.length < patterns.length) {
-      logEvent("scrub_name_shared_with_member", { recommendationId: row.id }, log);
+      logEvent("scrub_name_shared_with_member", { recommendation_id: row.id }, log);
     }
 
     const scrubbed = JSON.stringify(

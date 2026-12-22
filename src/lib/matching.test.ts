@@ -1142,6 +1142,7 @@ describe("runMatching", () => {
       latency_ms: expect.any(Number),
       tokens_in: 100,
       tokens_out: 200,
+      stop_reason: "end_turn",
       response_valid: true,
       dropped_ids: [],
     });
@@ -1291,8 +1292,8 @@ describe("runMatching", () => {
     expect(created).toHaveLength(2);
   });
 
-  it("does NOT retry thin_results", async () => {
-    const thin = validResponse([1, 2]);
+  it("does NOT retry thin_results, and logs the ids that made the reply thin", async () => {
+    const thin = validResponse([1, 2, 998, 999]);
     const { factory, created } = fakeClientFactory([modelReply(thin)]);
     const log = vi.fn();
 
@@ -1300,6 +1301,43 @@ describe("runMatching", () => {
       runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log })
     ).rejects.toMatchObject({ kind: "thin_results" });
     expect(created).toHaveLength(1);
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+      event: "matching_call",
+      failure: "thin_results",
+      dropped_ids: [998, 999],
+    });
+  });
+
+  it("logs one line for a provider call that never completed", async () => {
+    // matching_call needs a reply to describe, so without this a timeout or an
+    // overload leaves nothing in the log that names the session.
+    const cases: Array<[Error, string]> = [
+      [new APIConnectionError({ message: "boom" }), "timeout"],
+      [new APIError(429, { type: "error" }, "rate limited", new Headers()), "rate_limited"],
+      [new APIError(529, { type: "error" }, "overloaded", new Headers()), "overloaded"],
+      [new APIError(400, { type: "error" }, "bad request", new Headers()), "unexpected"],
+    ];
+    for (const [err, failure] of cases) {
+      const { factory } = fakeClientFactory([err]);
+      const log = vi.fn();
+
+      await expect(
+        runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log })
+      ).rejects.toThrow();
+
+      expect(log.mock.calls.map(([line]) => JSON.parse(line))).toEqual([
+        {
+          event: "provider_call_failed",
+          group_id: "g1",
+          session_id: "s1",
+          round: 1,
+          model: MATCHING_MODEL,
+          prompt_version: PROMPT_VERSION,
+          latency_ms: expect.any(Number),
+          failure,
+        },
+      ]);
+    }
   });
 
   it("maps APIConnectionError to timeout without retrying", async () => {

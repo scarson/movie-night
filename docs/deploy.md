@@ -296,7 +296,8 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
   the conversational write-up carry both, so never log a response body.
   `logEvent` replaces the value of any field whose *name* contains `token`,
   `secret`, `password`, `credential`, `api_key`, `apikey`, `authorization`,
-  `cookie`, `jwt` or `email` with `[redacted]`. That catches naming, not
+  `cookie`, `jwt` or `email` with `[redacted]`, unless the value is a number
+  (`tokens_in` is a count, not a credential). That catches naming, not
   content: a field called `message` will still print whatever you put in it.
 - **Pass `console.error` as the third argument** for operator-actionable
   conditions; Workers Logs records the level.
@@ -306,12 +307,13 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
 
 | Event | Emitted by | Fields | What its presence proves |
 |---|---|---|---|
-| `matching_call` | `src/lib/matching.ts` | `group_id`, `session_id`, `round`, `member_count`, `candidate_count`, `model`, `prompt_version`, `latency_ms`, `tokens_in`, `tokens_out`, `response_valid`, `dropped_ids` | One completed Anthropic call. This is the line that costs money — count it to reconcile spend. |
+| `matching_call` | `src/lib/matching.ts` | `group_id`, `session_id`, `round`, `member_count`, `candidate_count`, `model`, `prompt_version`, `latency_ms`, `tokens_in`, `tokens_out`, `stop_reason`, `response_valid`, `failure` (`malformed` or `thin_results`, omitted when valid), `dropped_ids` | One completed Anthropic call. This is the line that costs money — count it to reconcile spend. |
+| `provider_call_failed` | `src/lib/matching.ts` | `group_id`, `session_id`, `round`, `model`, `prompt_version`, `latency_ms`, `failure` | An Anthropic call that returned no reply. `failure` is `timeout`, `rate_limited`, `overloaded`, `provider_auth` or `unexpected`; the last is followed by the route's own error line. A timeout may still have been billed. |
 | `provider_auth_failed` | `src/lib/matching.ts` | `status` | A 401/403 from Anthropic. Its **absence** is positive evidence that no outbound provider call was made — the technique `dev/reports/2026-08-01-e2e-smoke-verification.md` used to prove the cost kill-switch closes before the network. |
 | `removed_ids_filtered` | `src/app/api/movie-sessions/[id]/match/route.ts` | `session_id`, `submitted`, `accepted` | A client sent ids this session never recommended. |
 | `round_persist_failed` | same route | `session_id`, `round`, `tmdb_ids`, `prompt_version`, `message` | A round was paid for and not stored. Enough to re-run it, no more. |
 | `corrupt_ai_response` | `src/app/api/movie-sessions/[id]/route.ts` | `session_id`, `round` | A stored round failed validation and the page degraded instead of crashing. |
-| `scrub_unparseable_round`, `scrub_name_shared_with_member` | `src/lib/account.ts` | `recommendationId` | Account deletion scrubbing decisions. |
+| `scrub_unparseable_round`, `scrub_name_shared_with_member` | `src/lib/account.ts` | `recommendation_id` | Account deletion scrubbing decisions. |
 | `cron_started` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time` | The schedule fired. With no following `cron_refresh` or `cron_failed`, the run died mid-flight — that is the only way to tell it apart from a trigger that was never registered. |
 | `cron_refresh` | `src/lib/cron-handler.ts` | `refreshed`, `fetch_errors`, `write_errors`, `failed_tmdb_ids` (up to 10, omitted when clean) | The weekly run completed. The named ids separate "these titles are gone upstream" from "TMDB is down". |
 | `cron_failed` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time`, `message` | The run threw and was rethrown, so Cloudflare's cron metrics record it as failed. |
@@ -322,22 +324,9 @@ Watch them live:
 npx wrangler tail --format json | grep -E 'matching_call|cron_|provider_auth_failed'
 ```
 
-### Converted, and not yet converted
+### Not yet structured
 
-`logEvent` is used by `src/lib/cron-handler.ts` (`cron_started`, `cron_refresh`,
-`cron_failed`) and reached from `worker.ts`. **Every other event above still
-builds its line with `JSON.stringify` by hand.** They already follow the shape,
-so nothing is broken — but they do not get the redaction guard or the field-type
-restriction. A follow-up should convert exactly these call sites:
-
-| File | Line | Event |
-|---|---|---|
-| `src/lib/matching.ts` | ~538 | `provider_auth_failed` |
-| `src/lib/matching.ts` | ~616 | `matching_call` |
-| `src/app/api/movie-sessions/[id]/match/route.ts` | ~149 | `removed_ids_filtered` |
-| `src/app/api/movie-sessions/[id]/match/route.ts` | ~216 | `round_persist_failed` |
-| `src/app/api/movie-sessions/[id]/route.ts` | ~49 | `corrupt_ai_response` |
-| `src/lib/account.ts` | 65, 90 | `scrub_*` (also: rename `recommendationId` to `recommendation_id` for consistency) |
+Every event above goes through `logEvent`.
 
 Auth failures are the one gap worth naming. Every route's `catch` currently ends
 in an unstructured `console.error("GET /api/…:", err)`, and

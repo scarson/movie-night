@@ -5,6 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
 import { parseJsonColumn } from "@/lib/db";
+import { logEvent } from "@/lib/log";
 import { getSessionForMember, getTitlesMap } from "@/lib/movie-sessions";
 import { isMatchingResponse } from "@/lib/matching";
 import type { MatchingResponse } from "@/types/matching";
@@ -49,8 +50,10 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       if (isMatchingResponse(parsed)) {
         response = parsed;
       } else {
-        console.error(
-          JSON.stringify({ event: "corrupt_ai_response", session_id: id, round: latest.round_number })
+        logEvent(
+          "corrupt_ai_response",
+          { session_id: id, round: latest.round_number },
+          console.error
         );
       }
     }
