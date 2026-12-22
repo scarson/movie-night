@@ -889,3 +889,46 @@ describe("enforceSessionLimit", () => {
     expect(liveTokens(results)).toHaveLength(MAX_SESSIONS - 1);
   });
 });
+
+describe("what a rotation leaves behind", () => {
+  const secret = "test-secret-that-is-at-least-32-chars-long";
+
+  it("gives the replacement session, and its cookie, 90 days from the rotation", async () => {
+    const { authenticateRequest, sha256 } = await import("./auth");
+    const db = createFakeD1(loadMigration());
+    await seedUser(db);
+
+    vi.useFakeTimers({ now: new Date("2026-06-01T00:00:00.000Z") });
+    await seedSession(db, { tokenHash: await sha256("spent-token") });
+
+    const { headers } = await authenticateRequest(makeRequest({ "mn-refresh": "spent-token" }), db, secret);
+
+    const replacementHash = await sha256(refreshTokenFrom(headers));
+    const { results } = await sessionRows(db, "u1");
+    const replacement = results.find((row) => row.token_hash === replacementHash);
+    expect(replacement?.expires_at).toBe("2026-08-30T00:00:00.000Z");
+    const cookie = headers.getSetCookie().find((c) => c.startsWith("mn-refresh="));
+    expect(cookie).toContain("Max-Age=7776000;");
+
+    vi.useRealTimers();
+  });
+
+  it("leaves another device's token alone while that token is still in its grace window", async () => {
+    // The prune after a rotation covers every session the user has, so refreshing
+    // on the laptop must not cut off a request the phone still has in flight.
+    const { authenticateRequest, sha256 } = await import("./auth");
+    const db = createFakeD1(loadMigration());
+    await seedUser(db);
+    await seedSession(db, {
+      tokenHash: await sha256("phone"),
+      rotatedAt: new Date(Date.now() - 5_000).toISOString(),
+    });
+    await seedSession(db, { tokenHash: await sha256("laptop") });
+
+    const laptop = await authenticateRequest(makeRequest({ "mn-refresh": "laptop" }), db, secret);
+    expect(laptop.headers.getSetCookie()).toHaveLength(2);
+
+    const phone = await authenticateRequest(makeRequest({ "mn-refresh": "phone" }), db, secret);
+    expect(phone.user).toEqual({ userId: "u1", email: "a@b.com" });
+  });
+});
