@@ -2,9 +2,10 @@
 // ABOUTME: Signed-in visitors are redirected to /tonight; signed-out visitors see the pitch.
 "use client";
 
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
+import { Suspense, useEffect } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
+import { landingNotice } from "@/lib/landing-notice";
 import { primaryControlClasses } from "@/components/control-classes";
 
 const STARFIELD = {
@@ -20,6 +21,22 @@ const STARFIELD = {
   ].join(", "),
 };
 
+/** Its own component because useSearchParams needs a Suspense boundary to keep the page static. */
+function Notice() {
+  const notice = landingNotice(useSearchParams().get("error"));
+  if (notice === null) return null;
+  // Its own surface, because this corner of the starfield is washed in amber-glow
+  // and ember text does not clear 4.5:1 over that.
+  return (
+    <p
+      role="alert"
+      className="mb-xl rounded-panel border border-ember bg-charcoal p-md text-base text-cream"
+    >
+      {notice}
+    </p>
+  );
+}
+
 export default function Home() {
   const { user, loading, signIn } = useAuth();
   const router = useRouter();
@@ -34,6 +51,9 @@ export default function Home() {
     <div className="relative overflow-hidden">
       <div aria-hidden="true" className="absolute inset-0" style={STARFIELD} />
       <main id="main" tabIndex={-1} className="relative mx-auto w-full max-w-[680px] px-md pb-4xl pt-3xl">
+        <Suspense fallback={null}>
+          <Notice />
+        </Suspense>
         <h1 className="animate-rise-fade max-w-[14ch] font-display text-[2.5rem]/[1.15] font-extrabold italic text-warm-white sm:text-[3.5rem]/[1.1]">
           What should we watch tonight?
         </h1>

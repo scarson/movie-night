@@ -3,7 +3,7 @@
 
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { NextRequest, NextResponse } from "next/server";
-import { Google } from "arctic";
+import { Google, UnexpectedErrorResponseBodyError, UnexpectedResponseError } from "arctic";
 import {
   sha256,
   createJWT,
@@ -12,6 +12,21 @@ import {
   validateReturnTo,
   REFRESH_EXPIRY_DAYS,
 } from "@/lib/auth";
+import type { LandingNoticeCode } from "@/lib/landing-notice";
+import { logEvent, type LogFields } from "@/lib/log";
+
+/** An OAuth error code as RFC 6749 spells them; anything else in the parameter is free text. */
+const OAUTH_ERROR_CODE = /^[a-z_]{1,40}$/;
+
+/** What is safe to log about a thrown error: its message, and Google's HTTP status if it had one. */
+function errorDetail(err: unknown): LogFields {
+  const answered =
+    err instanceof UnexpectedResponseError || err instanceof UnexpectedErrorResponseBodyError;
+  return {
+    message: err instanceof Error ? err.message : String(err),
+    status: answered ? err.status : undefined,
+  };
+}
 
 export async function GET(request: NextRequest) {
   const { env } = await getCloudflareContext();
@@ -22,7 +37,7 @@ export async function GET(request: NextRequest) {
   const stateCookie = request.cookies.get("mn-oauth-state")?.value;
   const codeVerifier = request.cookies.get("mn-oauth-verifier")?.value;
 
-  // Parse returnTo from state cookie (used for error and cancel redirects)
+  // Parse returnTo from state cookie (used for the cancel redirect)
   let returnTo = "/";
   if (stateCookie) {
     try {
@@ -33,8 +48,22 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // User cancelled at Google's consent screen
+  // The landing page is the only one that explains a failed sign-in: every other
+  // page sends a signed-out visitor there and would drop the code on the way.
+  // `detail` must never carry an email, a name, a token or the OAuth code.
+  const failTo = (code: LandingNoticeCode, detail: LogFields = {}): NextResponse => {
+    logEvent("auth_failed", { stage: code, ...detail }, console.error);
+    return NextResponse.redirect(new URL(`/?error=${code}`, request.url));
+  };
+
   const error = request.nextUrl.searchParams.get("error");
+  if (error && error !== "access_denied") {
+    return failTo("provider_error", {
+      google_error: OAUTH_ERROR_CODE.test(error) ? error : "unrecognised",
+    });
+  }
+
+  // User cancelled at Google's consent screen
   if (error) {
     const redirectUrl = new URL(returnTo, request.url);
     const response = NextResponse.redirect(redirectUrl);
@@ -52,8 +81,7 @@ export async function GET(request: NextRequest) {
 
   // Missing OAuth cookies
   if (!stateCookie || !codeVerifier) {
-    const redirectUrl = new URL("/?error=missing_cookies", request.url);
-    return NextResponse.redirect(redirectUrl);
+    return failTo("missing_cookies");
   }
 
   // Validate state matches
@@ -63,22 +91,18 @@ export async function GET(request: NextRequest) {
     expectedState = parsed.state;
     returnTo = validateReturnTo(parsed.returnTo);
   } catch {
-    const redirectUrl = new URL("/?error=state_parse", request.url);
-    return NextResponse.redirect(redirectUrl);
+    return failTo("state_parse");
   }
 
   const stateParam = request.nextUrl.searchParams.get("state");
   if (stateParam !== expectedState) {
-    const redirectUrl = new URL("/?error=state_mismatch", request.url);
-    return NextResponse.redirect(redirectUrl);
+    return failTo("state_mismatch");
   }
 
   // Exchange auth code for tokens
   const code = request.nextUrl.searchParams.get("code");
   if (!code) {
-    const redirectUrl = new URL(returnTo, request.url);
-    redirectUrl.searchParams.set("error", "missing_code");
-    return NextResponse.redirect(redirectUrl);
+    return failTo("missing_code");
   }
   const redirectUri = `${request.nextUrl.origin}/api/auth/google/callback`;
   const google = new Google(
@@ -91,10 +115,7 @@ export async function GET(request: NextRequest) {
   try {
     tokens = await google.validateAuthorizationCode(code, codeVerifier);
   } catch (exchangeErr) {
-    console.error("OAuth code exchange failed:", exchangeErr);
-    const redirectUrl = new URL(returnTo, request.url);
-    redirectUrl.searchParams.set("error", "code_exchange");
-    return NextResponse.redirect(redirectUrl);
+    return failTo("code_exchange", errorDetail(exchangeErr));
   }
 
   // Decode ID token to get user info
@@ -105,19 +126,14 @@ export async function GET(request: NextRequest) {
   try {
     const claims = decodeJwt(tokens.idToken());
     if (typeof claims.sub !== "string" || typeof claims.email !== "string") {
-      const redirectUrl = new URL(returnTo, request.url);
-      redirectUrl.searchParams.set("error", "missing_claims");
-      return NextResponse.redirect(redirectUrl);
+      return failTo("missing_claims");
     }
     googleId = claims.sub;
     email = claims.email;
     name = (claims.name as string) || "";
     avatarUrl = typeof claims.picture === "string" ? claims.picture : null;
   } catch (tokenErr) {
-    console.error("OAuth token decode failed:", tokenErr);
-    const redirectUrl = new URL(returnTo, request.url);
-    redirectUrl.searchParams.set("error", "token_decode");
-    return NextResponse.redirect(redirectUrl);
+    return failTo("token_decode", errorDetail(tokenErr));
   }
 
   try {
@@ -139,9 +155,7 @@ export async function GET(request: NextRequest) {
       .first<{ id: string }>();
 
     if (!userRow) {
-      const redirectUrl = new URL(returnTo, request.url);
-      redirectUrl.searchParams.set("error", "user_not_found");
-      return NextResponse.redirect(redirectUrl);
+      return failTo("user_not_found");
     }
 
     const actualUserId = userRow.id;
@@ -190,9 +204,6 @@ export async function GET(request: NextRequest) {
 
     return response;
   } catch (err) {
-    console.error("OAuth callback D1 error:", err);
-    const redirectUrl = new URL(returnTo, request.url);
-    redirectUrl.searchParams.set("error", "db_error");
-    return NextResponse.redirect(redirectUrl);
+    return failTo("db_error", errorDetail(err));
   }
 }

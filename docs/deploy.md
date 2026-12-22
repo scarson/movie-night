@@ -304,6 +304,8 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
 | `round_persist_failed` | same route | `session_id`, `round`, `tmdb_ids`, `prompt_version`, `message` | A round was paid for and not stored. Enough to re-run it, no more. |
 | `corrupt_ai_response` | `src/app/api/movie-sessions/[id]/route.ts` | `session_id`, `round` | A stored round failed validation and the page degraded instead of crashing. |
 | `scrub_unparseable_round`, `scrub_name_shared_with_member` | `src/lib/account.ts` | `recommendationId` | Account deletion scrubbing decisions. |
+| `auth_failed` | `src/app/api/auth/google/callback/route.ts` | `stage`, and where known `message`, `status` (Google's), `google_error` | A sign-in did not finish. `stage` is the same code the landing page's `?error=` carries. A cancelled sign-in is not logged. |
+| `logout_failed` | `src/app/api/auth/logout/route.ts` | `message` | D1 failed during a sign-out: the browser's cookies were cleared, the stored session may still be live. |
 | `cron_started` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time` | The schedule fired. With no following `cron_refresh` or `cron_failed`, the run died mid-flight — that is the only way to tell it apart from a trigger that was never registered. |
 | `cron_refresh` | `src/lib/cron-handler.ts` | `refreshed`, `fetch_errors`, `write_errors`, `failed_tmdb_ids` (up to 10, omitted when clean) | The weekly run completed. The named ids separate "these titles are gone upstream" from "TMDB is down". |
 | `cron_failed` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time`, `message` | The run threw and was rethrown, so Cloudflare's cron metrics record it as failed. |
@@ -316,8 +318,9 @@ npx wrangler tail --format json | grep -E 'matching_call|cron_|provider_auth_fai
 
 ### Converted, and not yet converted
 
-`logEvent` is used by `src/lib/cron-handler.ts` (`cron_started`, `cron_refresh`,
-`cron_failed`) and reached from `worker.ts`. **Every other event above still
+`logEvent` is used by the auth routes (`auth_failed`, `logout_failed`) and by
+`src/lib/cron-handler.ts` (`cron_started`, `cron_refresh`, `cron_failed`), which
+is reached from `worker.ts`. **Every other event above still
 builds its line with `JSON.stringify` by hand.** They already follow the shape,
 so nothing is broken — but they do not get the redaction guard or the field-type
 restriction. A follow-up should convert exactly these call sites:
@@ -331,15 +334,8 @@ restriction. A follow-up should convert exactly these call sites:
 | `src/app/api/movie-sessions/[id]/route.ts` | ~49 | `corrupt_ai_response` |
 | `src/lib/account.ts` | 65, 90 | `scrub_*` (also: rename `recommendationId` to `recommendation_id` for consistency) |
 
-Auth failures are the one gap worth naming. Every route's `catch` currently ends
-in an unstructured `console.error("GET /api/…:", err)`, and
-`src/app/api/auth/google/callback/route.ts` logs its three failure branches
-(`exchangeErr`, `tokenErr`, D1) the same way. A failed sign-in in production is
-therefore a prose line with no event name to filter on. Converting those to
-`logEvent("auth_failed", { stage, user_id })` — **stage and user id only, never
-the email, the OAuth code, or the id token** — is the highest-value remaining
-conversion. It was left undone here because those files were owned by other
-work in flight.
+Every other route's `catch` still ends in an unstructured
+`console.error("GET /api/…:", err)`: a prose line with no event name to filter on.
 
 ## Post-deploy verification
 

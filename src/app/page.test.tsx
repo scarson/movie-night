@@ -6,8 +6,10 @@ import { render, screen, waitFor } from "@testing-library/react";
 import { AuthProvider } from "@/components/auth-provider";
 
 const replace = vi.fn();
+let search = "";
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ replace, push: vi.fn(), prefetch: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(search),
 }));
 
 import Home from "@/app/page";
@@ -30,6 +32,7 @@ function stubMe(response: { status: number; body: unknown }) {
 afterEach(() => {
   vi.unstubAllGlobals();
   replace.mockClear();
+  search = "";
 });
 
 describe("Home (landing)", () => {
@@ -63,4 +66,29 @@ describe("Home (landing)", () => {
     );
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/tonight"));
   });
+
+  async function renderSignedOut(query: string) {
+    search = query;
+    stubMe({ status: 401, body: { error: "Unauthorized" } });
+    render(
+      <AuthProvider>
+        <Home />
+      </AuthProvider>
+    );
+    await screen.findByRole("button", { name: "Sign in with Google" });
+  }
+
+  it("explains a sign-in that failed", async () => {
+    await renderSignedOut("error=code_exchange");
+    expect(screen.getByRole("alert").textContent).toMatch(/sign-in didn't go through/i);
+  });
+
+  it.each(["error=You+have+been+hacked", "error=constructor", "error="])(
+    "says nothing for a code the app never issues: %s",
+    async (query) => {
+      await renderSignedOut(query);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(document.body.textContent).not.toContain("hacked");
+    }
+  );
 });

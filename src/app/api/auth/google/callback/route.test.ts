@@ -4,7 +4,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
-import { createFakeD1, loadMigration } from "@/test/fake-d1";
+import {
+  createFakeD1,
+  injectedFailureCount,
+  loadMigration,
+  withFailingStatement,
+} from "@/test/fake-d1";
+import { landingNotice } from "@/lib/landing-notice";
 import { GET as startSignIn } from "../route";
 import { GET as finishSignIn } from "./route";
 
@@ -124,5 +130,133 @@ describe("GET /api/auth/google/callback", () => {
       expect(location.searchParams.get("group")).toBe("a b&c");
       expect(location.searchParams.get("note")).toBe('"100%"');
     });
+  });
+
+  describe("a sign-in that fails", () => {
+    let logged: string[];
+
+    beforeEach(() => {
+      logged = [];
+      vi.spyOn(console, "error").mockImplementation((line: string) => void logged.push(line));
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    /**
+     * Every failure lands signed out on the landing page, which is what explains
+     * it, and leaves one line naming the stage. `detail` is that line's whole
+     * remaining content, so a field carrying anything personal fails here.
+     */
+    function expectFailure(
+      response: Response,
+      code: string,
+      detail: Record<string, unknown> = {}
+    ): void {
+      const location = locationOf(response);
+      expect(location.origin + location.pathname).toBe(`${ORIGIN}/`);
+      expect([...location.searchParams]).toEqual([["error", code]]);
+      expect(landingNotice(code)).not.toBeNull();
+      expect(response.headers.getSetCookie().join()).not.toContain("mn-refresh=");
+      expect(logged.map((line) => JSON.parse(line))).toEqual([
+        { event: "auth_failed", stage: code, ...detail },
+      ]);
+    }
+
+    it("without the cookies the start route set", async () => {
+      expectFailure(await callback({ state: "s", code: "c" }), "missing_cookies");
+    });
+
+    it("with a state cookie that is not JSON", async () => {
+      const cookie = "mn-oauth-state=garbage; mn-oauth-verifier=v";
+      expectFailure(await callback({ state: "s", code: "c" }, cookie), "state_parse");
+    });
+
+    it("with a state that does not match", async () => {
+      const { cookie } = await begin("/tonight");
+      expectFailure(await callback({ state: "other", code: "c" }, cookie), "state_mismatch");
+    });
+
+    it("without a code", async () => {
+      const { cookie, state } = await begin("/tonight");
+      expectFailure(await callback({ state }, cookie), "missing_code");
+    });
+
+    it("when Google reports an error that is not a cancellation", async () => {
+      const { cookie, state } = await begin("/tonight");
+      expectFailure(await callback({ state, error: "temporarily_unavailable" }, cookie), "provider_error", {
+        google_error: "temporarily_unavailable",
+      });
+    });
+
+    it("without copying free text from the address bar into the log", async () => {
+      const response = await callback({ error: "iris@example.com sent me" });
+      expectFailure(response, "provider_error", { google_error: "unrecognised" });
+    });
+
+    it("when Google refuses the code", async () => {
+      stubGoogle({ error: "invalid_grant" }, 400);
+      const { cookie, state } = await begin("/tonight");
+      expectFailure(await callback({ state, code: "c" }, cookie), "code_exchange", {
+        message: "OAuth request error: invalid_grant",
+      });
+    });
+
+    it("when Google's token endpoint is down", async () => {
+      stubGoogle({}, 503);
+      const { cookie, state } = await begin("/tonight");
+      expectFailure(await callback({ state, code: "c" }, cookie), "code_exchange", {
+        message: "Unexpected error response",
+        status: 503,
+      });
+    });
+
+    it("when the id token cannot be decoded", async () => {
+      stubGoogle({ access_token: "access", token_type: "Bearer", id_token: "not-a-jwt" });
+      const { cookie, state } = await begin("/tonight");
+      expectFailure(await callback({ state, code: "c" }, cookie), "token_decode", { message: "Invalid JWT" });
+    });
+
+    it("when the id token carries no email", async () => {
+      stubGoogleSignIn({ sub: "google-1" });
+      const { cookie, state } = await begin("/tonight");
+      expectFailure(await callback({ state, code: "c" }, cookie), "missing_claims");
+    });
+
+    it("when the user cannot be stored", async () => {
+      const failing = withFailingStatement(db, { match: "INSERT INTO users" });
+      useDb(failing);
+      stubGoogleSignIn();
+      const { cookie, state } = await begin("/tonight");
+      expectFailure(await callback({ state, code: "c" }, cookie), "db_error", {
+        message: "D1_ERROR: injected failure",
+      });
+      expect(injectedFailureCount(failing)).toBe(1);
+    });
+
+    it("when the stored user cannot be read back", async () => {
+      // The upsert always leaves a row, so only a seam can produce its absence.
+      const vanishing = new Proxy(db, {
+        get(target, key) {
+          if (key !== "prepare") return Reflect.get(target, key);
+          return (sql: string) =>
+            target.prepare(sql.startsWith("SELECT id FROM users") ? `${sql} AND 0` : sql);
+        },
+      });
+      useDb(vanishing);
+      stubGoogleSignIn();
+      const { cookie, state } = await begin("/tonight");
+      expectFailure(await callback({ state, code: "c" }, cookie), "user_not_found");
+    });
+  });
+
+  it("treats a cancellation as a change of mind: back where they were, no error", async () => {
+    const { cookie } = await begin("/groups/join/AB23CDEF");
+    const response = await callback({ error: "access_denied" }, cookie);
+    expect(locationOf(response).href).toBe(`${ORIGIN}/groups/join/AB23CDEF`);
+    const cleared = response.headers.getSetCookie();
+    expect(cleared.map((line) => line.split("=")[0]).sort()).toEqual(["mn-oauth-state", "mn-oauth-verifier"]);
+    for (const line of cleared) expect(line).toContain("Max-Age=0");
   });
 });
