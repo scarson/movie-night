@@ -50,7 +50,7 @@ export function Nav() {
       <header className="mx-auto flex h-16 w-full max-w-[680px] items-center justify-between px-md">
         <Link
           href="/"
-          className="flex min-h-11 items-center font-display text-xl font-semibold italic text-cream"
+          className="flex min-h-11 shrink-0 items-center font-display text-xl font-semibold italic text-cream"
         >
           Movie Night
         </Link>
@@ -71,12 +71,12 @@ export function Nav() {
                   src={user.avatarUrl}
                   alt=""
                   referrerPolicy="no-referrer"
-                  className="h-7 w-7 rounded-pill"
+                  className="h-7 w-7 shrink-0 rounded-pill"
                 />
               ) : (
                 <span
                   aria-hidden="true"
-                  className="flex h-7 w-7 items-center justify-center rounded-pill bg-charcoal text-sm text-ash"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-pill bg-charcoal text-sm text-ash"
                 >
                   {displayName.charAt(0)}
                 </span>

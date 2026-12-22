@@ -41,7 +41,7 @@ export const outlinedControlClasses = `rounded-control border ${outlinedBoundary
  * than a component — a component would need polymorphism plus class merging to say
  * the same thing.
  */
-export const secondaryButtonClasses = `flex min-h-12 items-center justify-center px-xl text-base font-medium ${outlinedControlClasses}`;
+export const secondaryButtonClasses = `flex min-h-12 items-center justify-center px-xl py-xs text-base font-medium ${outlinedControlClasses}`;
 
 /**
  * Compact outlined button for an inline form row, where a 48px control sitting next
@@ -83,7 +83,7 @@ export const destructiveBoundaryClasses = "border-ember hover:bg-ember hover:tex
 export const destructiveControlClasses = `rounded-control border ${destructiveBoundaryClasses} text-cream transition-colors duration-100 ${disabledOutlinedClasses}`;
 
 /** Standard destructive button, at the 48px height of its siblings. */
-export const destructiveButtonClasses = `flex min-h-12 items-center justify-center px-xl text-base font-medium ${destructiveControlClasses}`;
+export const destructiveButtonClasses = `flex min-h-12 items-center justify-center px-xl py-xs text-base font-medium ${destructiveControlClasses}`;
 
 /**
  * Compact destructive button for an inline row — the leave-group confirm sits in
@@ -127,4 +127,4 @@ export const primaryControlClasses = `rounded-control ${primaryFillClasses} tran
  * Compose from `primaryControlClasses` rather than appending to this when a call site
  * needs a different size or padding, for the reason on `compactOutlinedButtonClasses`.
  */
-export const primaryButtonClasses = `flex min-h-12 items-center justify-center px-xl text-base font-semibold ${primaryControlClasses}`;
+export const primaryButtonClasses = `flex min-h-12 items-center justify-center px-xl py-xs text-base font-semibold ${primaryControlClasses}`;
