@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
+import { readJsonObject } from "@/lib/json-body";
 import { chunk, D1_IN_CHUNK_SIZE, parseJsonColumn } from "@/lib/db";
 import { RATE_LIMITS, withinRateLimit, recordRateLimitHit } from "@/lib/rate-limit";
 import { fetchMovieDetail, detailToTitle, detailToEnrichment, TmdbError } from "@/lib/tmdb";
@@ -102,15 +103,12 @@ export async function PUT(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
   }
 
-  let body: Record<string, unknown>;
-  try {
-    const parsed = await request.json();
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      throw new Error("body must be a JSON object");
-    }
-    body = parsed as Record<string, unknown>;
-  } catch {
-    return withAuthHeaders(NextResponse.json({ error: "Invalid JSON body" }, { status: 400 }), headers);
+  const { body, refusal } = await readJsonObject(request);
+  if (refusal !== null) {
+    return withAuthHeaders(
+      NextResponse.json({ error: refusal.error }, { status: refusal.status }),
+      headers
+    );
   }
 
   const validationError = validateProfileBody(body);

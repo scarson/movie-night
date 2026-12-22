@@ -224,4 +224,16 @@ describe("POST /api/movie-sessions", () => {
     const { results } = await db.prepare("SELECT * FROM movie_sessions").all();
     expect(results).toHaveLength(0);
   });
+
+  it("refuses an oversized body with a 413 and creates nothing", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+    await seedGroupWithMembers(db, "grp1", ["u1"]);
+
+    const response = await post("u1", validBody({ padding: "x".repeat(70_000) }));
+
+    expect(response.status).toBe(413);
+    expect((await db.prepare("SELECT id FROM movie_sessions").all()).results).toEqual([]);
+  });
 });

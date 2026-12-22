@@ -221,4 +221,21 @@ describe("POST /api/groups", () => {
 
     expect(response.status).toBe(400);
   });
+
+  it("refuses an oversized body with a 413 and creates nothing", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+
+    const { POST } = await import("./route");
+    const response = await POST(
+      await authedRequest("https://example.com/api/groups", "u1", {
+        method: "POST",
+        body: { name: "Sunday Nights", padding: "x".repeat(70_000) },
+      })
+    );
+
+    expect(response.status).toBe(413);
+    expect((await db.prepare("SELECT id FROM groups").all()).results).toEqual([]);
+  });
 });

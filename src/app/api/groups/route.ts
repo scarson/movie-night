@@ -4,6 +4,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
 import { authenticateRequest } from "@/lib/auth";
+import { readJsonObject } from "@/lib/json-body";
 import { createGroup, getGroupsForUser, ReservedGroupNameError } from "@/lib/groups";
 
 const MAX_GROUP_NAME_LENGTH = 50;
@@ -39,17 +40,14 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401, headers });
   }
 
-  let body: unknown;
-  try {
-    body = await request.json();
-  } catch {
-    const response = NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+  const { body, refusal } = await readJsonObject(request);
+  if (refusal !== null) {
+    const response = NextResponse.json({ error: refusal.error }, { status: refusal.status });
     headers.forEach((value, key) => response.headers.append(key, value));
     return response;
   }
 
-  const rawName = (body as { name?: unknown } | null)?.name;
-  const name = typeof rawName === "string" ? rawName.trim() : "";
+  const name = typeof body.name === "string" ? body.name.trim() : "";
   if (name.length === 0 || name.length > MAX_GROUP_NAME_LENGTH) {
     const response = NextResponse.json(
       { error: `Group name must be 1-${MAX_GROUP_NAME_LENGTH} characters` },

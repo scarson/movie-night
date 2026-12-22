@@ -635,4 +635,16 @@ describe("/api/user/profile", () => {
     expect(await response.json()).toEqual({ profile: sent });
     expect(fetchStub).not.toHaveBeenCalled();
   });
+
+  it("PUT refuses an oversized body with a 413 and stores nothing", async () => {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+
+    const { PUT } = await import("./route");
+    const response = await PUT(await authedPut("u1", validBody({ padding: "x".repeat(70_000) })));
+
+    expect(response.status).toBe(413);
+    expect((await db.prepare("SELECT user_id FROM profiles").all()).results).toEqual([]);
+  });
 });
