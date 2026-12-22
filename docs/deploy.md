@@ -59,6 +59,13 @@ the command for each. Trust it over this list. Add prose here to explain *why* a
 migration matters; the preflight covers a new file the moment it lands in
 `migrations/`, with nothing to remember to update.
 
+**Do not use `wrangler d1 migrations apply` on this database.** It finds
+`migrations/` by default, but it reads what has been applied from a
+`d1_migrations` table
+([D1 migrations](https://developers.cloudflare.com/d1/reference/migrations/))
+that `d1 execute` never writes to, so it takes every file here for pending and
+stops at `0001` on `table users already exists`. The preflight is what knows.
+
 Measured against the remote database on 2026-08-01, the preflight reports `0002`,
 `0003` and `0004` unapplied and `titles` empty — which agrees with the checkboxes
 below.
