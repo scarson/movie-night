@@ -72,14 +72,17 @@ describe("wranglerSeedArgs", () => {
 });
 
 describe("titleToInsertStatement", () => {
-  it("builds an exact INSERT OR REPLACE statement for a fully-populated title", () => {
+  it("builds an exact upsert statement for a fully-populated title", () => {
     const sql = titleToInsertStatement(BASE_TITLE, "2026-07-18T00:00:00.000Z");
 
     expect(sql).toBe(
-      "INSERT OR REPLACE INTO titles (tmdb_id, content_type, title, year, genres, synopsis, poster_path, vote_count, vote_average, popularity, top_cast, keywords, streaming, seasons, last_refreshed_at, last_refresh_attempt_at, created_at, updated_at) VALUES " +
+      "INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, poster_path, vote_count, vote_average, popularity, top_cast, keywords, streaming, seasons, last_refreshed_at, last_refresh_attempt_at, created_at, updated_at) VALUES " +
         "(27205, 'movie', 'Inception', 2010, '[\"Action\",\"Science Fiction\"]', 'A thief who steals corporate secrets.', '/9gk7adHYeDvHkCSEqAvQNLV5Uge.jpg', 36421, 8.369, 83.952, " +
         "'[\"Leonardo DiCaprio\",\"Joseph Gordon-Levitt\"]', '[\"dream\",\"subconscious\"]', '{\"link\":\"https://example.com/watch\",\"flatrate\":[\"Max\"]}', NULL, " +
-        "'2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z');"
+        "'2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z') " +
+        "ON CONFLICT(tmdb_id, content_type) DO UPDATE SET title = excluded.title, year = excluded.year, genres = excluded.genres, synopsis = excluded.synopsis, poster_path = excluded.poster_path, " +
+        "vote_count = excluded.vote_count, vote_average = excluded.vote_average, popularity = excluded.popularity, updated_at = excluded.updated_at, " +
+        "top_cast = excluded.top_cast, keywords = excluded.keywords, streaming = excluded.streaming, last_refreshed_at = excluded.last_refreshed_at, last_refresh_attempt_at = excluded.last_refresh_attempt_at;"
     );
   });
 
@@ -121,7 +124,7 @@ describe("titleToInsertStatement", () => {
     const sql = titleToInsertStatement(BASE_TITLE, "2026-07-18T00:00:00.000Z");
 
     expect(sql).toContain(
-      ", NULL, '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z');"
+      ", NULL, '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z', '2026-07-18T00:00:00.000Z') ON CONFLICT"
     );
   });
 
@@ -277,6 +280,72 @@ describe("titleToInsertStatement — refresh bookkeeping", () => {
 
     expect(fetchStub).not.toHaveBeenCalled();
     expect(JSON.parse(lines[0])).toMatchObject({ refreshed: 0, fetch_errors: 0, write_errors: 0 });
+  });
+});
+
+describe("titleToInsertStatement — re-seeding and failed enrichment", () => {
+  const FIRST_SEED = "2026-07-18T00:00:00.000Z";
+  const RESEED = "2026-08-20T00:00:00.000Z";
+  const { topCast: _topCast, keywords: _keywords, streaming: _streaming, ...UNENRICHED } = BASE_TITLE;
+
+  async function rowAfter(...statements: string[]) {
+    const db = createFakeD1(loadMigration());
+    for (const statement of statements) await db.exec(statement);
+    const { results } = await db.prepare("SELECT * FROM titles").all<Record<string, unknown>>();
+    expect(results).toHaveLength(1);
+    return results[0];
+  }
+
+  it("records no refresh for a title whose enrichment failed, so the weekly refresh takes it first", async () => {
+    const row = await rowAfter(titleToInsertStatement(UNENRICHED, FIRST_SEED));
+
+    expect(row).toMatchObject({
+      title: "Inception",
+      top_cast: "[]",
+      keywords: "[]",
+      streaming: "{}",
+      last_refreshed_at: null,
+      last_refresh_attempt_at: null,
+      created_at: FIRST_SEED,
+    });
+  });
+
+  it("keeps an existing row's enrichment and stamps when the re-seed could not enrich it", async () => {
+    const row = await rowAfter(
+      titleToInsertStatement(BASE_TITLE, FIRST_SEED),
+      titleToInsertStatement({ ...UNENRICHED, popularity: 12.5 }, RESEED)
+    );
+
+    expect(row).toMatchObject({
+      popularity: 12.5,
+      top_cast: JSON.stringify(BASE_TITLE.topCast),
+      keywords: JSON.stringify(BASE_TITLE.keywords),
+      streaming: JSON.stringify(BASE_TITLE.streaming),
+      last_refreshed_at: FIRST_SEED,
+      last_refresh_attempt_at: FIRST_SEED,
+      updated_at: RESEED,
+    });
+  });
+
+  it("replaces every enriched field on a successful re-seed, keeping created_at", async () => {
+    const row = await rowAfter(
+      titleToInsertStatement(BASE_TITLE, FIRST_SEED),
+      titleToInsertStatement(
+        { ...BASE_TITLE, title: "Inception (Restored)", topCast: ["Elliot Page"], keywords: [], streaming: {} },
+        RESEED
+      )
+    );
+
+    expect(row).toMatchObject({
+      title: "Inception (Restored)",
+      top_cast: '["Elliot Page"]',
+      keywords: "[]",
+      streaming: "{}",
+      last_refreshed_at: RESEED,
+      last_refresh_attempt_at: RESEED,
+      created_at: FIRST_SEED,
+      updated_at: RESEED,
+    });
   });
 });
 

@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   let processed = 0;
 
   for (const base of titlesById.values()) {
-    let enrichment: TitleEnrichment = { topCast: [], keywords: [], streaming: {} };
+    let enrichment: TitleEnrichment | null = null;
     try {
       const detail = await fetchMovieDetail(base.tmdbId, token);
       enrichment = detailToEnrichment(detail);
@@ -105,7 +105,7 @@ async function main(): Promise<void> {
       console.warn(`Enrichment fetch failed for tmdbId ${base.tmdbId}, seeding base fields only: ${(err as Error).message}`);
     }
 
-    statements.push(titleToInsertStatement({ ...base, ...enrichment }, now));
+    statements.push(titleToInsertStatement(enrichment ? { ...base, ...enrichment } : base, now));
     processed++;
     if (processed % PROGRESS_INTERVAL === 0) {
       console.log(`Processed ${processed}/${titlesById.size} titles...`);

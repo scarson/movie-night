@@ -50,6 +50,9 @@ export interface SeedTitle {
   streaming: StreamingInfo;
 }
 
+/** A title whose detail fetch failed: only the fields the discover page carries. */
+export type UnenrichedTitle = Omit<SeedTitle, "topCast" | "keywords" | "streaming">;
+
 /** Escapes a string for use as a single-quoted SQL literal (doubles embedded `'`). */
 export function sqlQuote(value: string): string {
   return `'${value.replace(/'/g, "''")}'`;
@@ -93,20 +96,45 @@ const TITLES_COLUMNS = [
   "updated_at",
 ] as const;
 
+/** Columns every seed run knows, whether or not the title's detail fetch succeeded. */
+const BASE_UPDATE_COLUMNS = [
+  "title",
+  "year",
+  "genres",
+  "synopsis",
+  "poster_path",
+  "vote_count",
+  "vote_average",
+  "popularity",
+  "updated_at",
+];
+
+/** Columns only a successful detail fetch can fill, with the stamps that say one happened. */
+const ENRICHMENT_UPDATE_COLUMNS = [
+  "top_cast",
+  "keywords",
+  "streaming",
+  "last_refreshed_at",
+  "last_refresh_attempt_at",
+];
+
 /**
- * Builds an `INSERT OR REPLACE INTO titles (...) VALUES (...)` statement for one
- * title row. All string/JSON values are SQL-escaped via sqlQuote; all numeric
- * values are coerced through Number()/Math.trunc so a malformed upstream field
- * can never inject raw SQL. `seasons` is always NULL — this seed script only
- * indexes movies. `now` is injected so the function stays pure and testable.
+ * Builds an upsert into `titles` for one title row. All string/JSON values are
+ * SQL-escaped via sqlQuote; all numeric values are coerced through
+ * Number()/Math.trunc so a malformed upstream field can never inject raw SQL.
+ * `seasons` is always NULL — this seed script only indexes movies. `now` is
+ * injected so the function stays pure and testable.
  *
- * `last_refresh_attempt_at` carries `now` alongside `last_refreshed_at`: the
- * seed reached TMDB for this row, which is an attempt and a success both.
- * INSERT OR REPLACE rebuilds the row from these columns alone, so omitting it
- * would reset the attempt stamp the weekly refresh selects candidates on and
- * make the whole re-seeded catalog look due again the moment it was written.
+ * An enriched title carries `now` in both refresh stamps, which keeps a freshly
+ * seeded catalog out of the next weekly refresh. An unenriched one is inserted
+ * with both stamps NULL, so that refresh takes it first, and leaves an existing
+ * row's enrichment and stamps as they are. `created_at` is only ever inserted.
  */
-export function titleToInsertStatement(title: SeedTitle, now: string): string {
+export function titleToInsertStatement(title: SeedTitle | UnenrichedTitle, now: string): string {
+  const enriched = "streaming" in title;
+  const { topCast, keywords, streaming } = enriched ? title : { topCast: [], keywords: [], streaming: {} };
+  const refreshStamp = enriched ? sqlQuote(now) : "NULL";
+  const updates = [...BASE_UPDATE_COLUMNS, ...(enriched ? ENRICHMENT_UPDATE_COLUMNS : [])];
   const values = [
     sqlInt(title.tmdbId),
     sqlQuote("movie"),
@@ -118,16 +146,19 @@ export function titleToInsertStatement(title: SeedTitle, now: string): string {
     sqlInt(title.voteCount),
     sqlFloat(title.voteAverage),
     sqlFloat(title.popularity),
-    sqlQuote(JSON.stringify(title.topCast)),
-    sqlQuote(JSON.stringify(title.keywords)),
-    sqlQuote(JSON.stringify(title.streaming)),
+    sqlQuote(JSON.stringify(topCast)),
+    sqlQuote(JSON.stringify(keywords)),
+    sqlQuote(JSON.stringify(streaming)),
     "NULL",
-    sqlQuote(now),
-    sqlQuote(now),
+    refreshStamp,
+    refreshStamp,
     sqlQuote(now),
     sqlQuote(now),
   ];
-  return `INSERT OR REPLACE INTO titles (${TITLES_COLUMNS.join(", ")}) VALUES (${values.join(", ")});`;
+  return (
+    `INSERT INTO titles (${TITLES_COLUMNS.join(", ")}) VALUES (${values.join(", ")}) ` +
+    `ON CONFLICT(tmdb_id, content_type) DO UPDATE SET ${updates.map((column) => `${column} = excluded.${column}`).join(", ")};`
+  );
 }
 
 /**

@@ -56,10 +56,10 @@ function fetchedIds(stub: { mock: { calls: unknown[][] } }): number[] {
 
 /**
  * Seeds a catalog whose rows all carry the same long-past refresh history —
- * the shape a seeded catalog has once the migration's backfill has run. Every
- * writer of a titles row sets last_refreshed_at, so a NULL there is not a state
- * production can reach (testing-pitfalls §7). Popularity equals the id, so the
- * most popular title is the highest-numbered one.
+ * the shape a seeded catalog has once the migration's backfill has run. NULL
+ * stamps would misrepresent it: only a title whose enrichment failed at seed
+ * time has those (testing-pitfalls §7). Popularity equals the id, so the most
+ * popular title is the highest-numbered one.
  */
 function seedTitles(db: D1Database, count: number): Promise<unknown> {
   const rows: string[] = [];
