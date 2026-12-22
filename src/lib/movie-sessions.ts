@@ -47,10 +47,15 @@ export async function createSoloGroup(db: D1Database, userId: string): Promise<s
   // double-tap this exists to absorb. Sequenced, the group row is guaranteed
   // present before the membership insert.
 
-  // Idempotent on the groups PK and on UNIQUE(invite_code).
+  // Idempotent on the groups PK and on UNIQUE(invite_code). Conditional on the
+  // account because an access token stays valid for a while after deletion, and
+  // the membership insert would fail only once the group row existed.
   await db
-    .prepare("INSERT OR IGNORE INTO groups (id, name, invite_code, created_at) VALUES (?, ?, ?, ?)")
-    .bind(groupId, SOLO_GROUP_NAME, inviteCode, now)
+    .prepare(
+      `INSERT OR IGNORE INTO groups (id, name, invite_code, created_at)
+       SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)`
+    )
+    .bind(groupId, SOLO_GROUP_NAME, inviteCode, now, userId)
     .run();
 
   // The authoritative id, whether this call inserted it or another did. A null

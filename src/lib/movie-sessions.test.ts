@@ -109,6 +109,16 @@ async function newSession(
 }
 
 describe("createSoloGroup", () => {
+  it("creates nothing for an account that no longer exists", async () => {
+    // An access token outlives the account it names by up to 15 minutes, and a
+    // solo group with no member can never be found or removed again.
+    const db = createFakeD1(loadMigration());
+
+    await expect(createSoloGroup(db, "gone")).rejects.toThrow("solo group insert did not land");
+
+    expect((await db.prepare("SELECT id FROM groups").all()).results).toEqual([]);
+  });
+
   it("creates a __solo__ group with the user as its only member", async () => {
     const db = createFakeD1(loadMigration());
     await seedUser(db, "u1", "Sam");
