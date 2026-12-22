@@ -3,6 +3,7 @@
 
 import { describe, it, expect } from "vitest";
 import { PROMPT_VERSION } from "@/lib/matching";
+import type { MatchingResponse } from "@/types/matching";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
@@ -647,23 +648,28 @@ describe("insertRecommendation", () => {
     await seedGroupWithMembers(db, "grp1", ["u1"]);
     const sessionId = await newSession(db);
 
-    await insertRecommendation(db, {
+    const aiResponse = {
+      tasteMap: { members: [{ userId: "u1" }] },
+    } as MatchingResponse;
+
+    const stored = await insertRecommendation(db, {
       sessionId,
       roundNumber: 2,
-      aiResponse: { ok: true } as never,
+      aiResponse,
       keptTmdbIds: [1],
       removedTmdbIds: [2, 3],
       steeringFeedback: "less gloomy",
       candidateSnapshot: [1, 2, 3],
     });
 
+    expect(stored).toBe(true);
     const row = await db
       .prepare("SELECT * FROM recommendations WHERE session_id = ?")
       .bind(sessionId)
       .first<Record<string, unknown>>();
     expect(row).toMatchObject({
       round_number: 2,
-      ai_response: '{"ok":true}',
+      ai_response: JSON.stringify(aiResponse),
       kept_tmdb_ids: "[1]",
       removed_tmdb_ids: "[2,3]",
       steering_feedback: "less gloomy",

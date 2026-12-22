@@ -650,6 +650,33 @@ describe("POST /api/movie-sessions/[id]/match", () => {
       expect(response.status).toBe(200);
     });
 
+    it("keeps someone who has left out of the prompt, and matches for whoever is still there", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+      const sessionId = await setup(db);
+      await seedProfile(db, "u1", "[27205]", "[]");
+      await seedProfile(db, "u2", "[603]", "[]");
+      const create = stubAnthropic([modelReply(validResponse([27205, 155, 603]))]);
+      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+      await leaveGroup(db, "u2", "grp1");
+      await db.prepare("UPDATE profiles SET vibes = '[\"Post-Split\"]' WHERE user_id = 'u2'").run();
+      const response = await postMatch(sessionId, "u1");
+      logSpy.mockRestore();
+
+      expect(response.status).toBe(200);
+      const params = create.mock.calls[0][0] as { system: string; messages: Array<{ content: string }> };
+      const user = params.messages[0].content;
+      expect(user).toContain("Member: Sam");
+      expect(user).not.toContain("Alex");
+      expect(user).not.toContain("Post-Split");
+      // One member left means the solo brief: a group prompt would ask the
+      // model for overlap with nobody.
+      expect(params.system).toContain("solo movie night");
+      const body = await response.json<Record<string, any>>();
+      expect(body.response.tasteMap.members.map((m: { userId: string }) => m.userId)).toEqual(["u1"]);
+    });
+
     it("lets a solo session's creator match — they always hold their own __solo__ membership", async () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
@@ -682,6 +709,7 @@ describe("POST /api/movie-sessions/[id]/match", () => {
     const db = createFakeD1(loadMigration());
     vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
     await seedUser(db, "u1", "Sam");
+    await seedUser(db, "u2", "Alex"); // Named in the stored rounds; not in this group.
     await seedGroupWithMembers(db, "grp1", ["u1"]);
     // formatTitleRefs drops any id with no titles row, so the catalog must hold
     // every removed id or the list never reaches the cap.
@@ -893,6 +921,35 @@ describe("POST /api/movie-sessions/[id]/match", () => {
         accepted: 1,
       });
     });
+  });
+
+  it("does not store a round about someone who deleted their account while it was running", async () => {
+    // The scrub has already run by the time the reply lands, so storing it
+    // would put the name straight back.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    const sessionId = await setup(db);
+    const reply = modelReply(validResponse([27205, 155, 603]));
+    const create = stubAnthropic([reply]);
+    create.mockImplementationOnce(async (params: MessageCreateParamsNonStreaming) => {
+      await deleteAccount(db, "u2");
+      return reply(params);
+    });
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const response = await postMatch(sessionId, "u1");
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: "Someone in this group just deleted their account — try again without them",
+      kind: "member_deleted",
+    });
+    const rows = await db.prepare("SELECT id FROM recommendations").all();
+    expect(rows.results).toEqual([]);
+
+    // The retry the message offers has to work.
+    expect((await postMatch(sessionId, "u1")).status).toBe(200);
+    logSpy.mockRestore();
   });
 
   describe("a D1 failure after the billed call", () => {

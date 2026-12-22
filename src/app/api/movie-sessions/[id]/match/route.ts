@@ -209,14 +209,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         removedTitles: formatTitleRefs(titlesForNames, allRemovedIds),
         steeringFeedback,
         candidates,
-        solo: session.solo,
+        // Of the people this round is about, not session.solo: that counts
+        // everyone the evening was created with, including anyone who left since.
+        solo: members.length < 2,
       },
       context: { groupId: session.groupId, sessionId: id, round },
     });
 
     const recommendedIdList = response.recommendations.map((rec) => rec.tmdbId);
+    let stored: boolean;
     try {
-      await insertRecommendation(db, {
+      stored = await insertRecommendation(db, {
         sessionId: id,
         roundNumber: round,
         aiResponse: response,
@@ -240,6 +243,18 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         })
       );
       throw err;
+    }
+    if (!stored) {
+      return withAuthHeaders(
+        NextResponse.json(
+          {
+            error: "Someone in this group just deleted their account — try again without them",
+            kind: "member_deleted",
+          },
+          { status: 409 }
+        ),
+        headers
+      );
     }
 
     let titles: Record<number, TitleSummary> = {};

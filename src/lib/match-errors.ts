@@ -42,6 +42,7 @@ export const ERROR_FRAMING = new Map<string, ErrorFraming>([
   ["round_limit", { heading: "That's the evening's last round", retry: false }],
   // Same reason as the monthly cap, over a shorter window: a day, not a moment.
   ["daily_limit", { heading: "That's today's last round", retry: false }],
+  ["member_deleted", { heading: "Your group just changed", retry: true }],
   ["left_group", { heading: "You've left this group", retry: false }],
 ]);
 

@@ -277,10 +277,13 @@ export interface SessionMemberProfile {
 }
 
 /**
- * Session members with their saved profiles, for prompt building only (never
- * serialized to API responses — it carries every member's rough-day flag).
- * Members whose user row is gone (deleted accounts) are skipped: they can no
- * longer contribute preferences.
+ * The people a new round is about, with their saved profiles, for prompt
+ * building only (never serialized to API responses — it carries every member's
+ * rough-day flag). That is the session's members who are still in its group:
+ * someone who left agreed to share the evenings they were there for, not a
+ * fresh reading of whatever their profile says now. Members whose user row is
+ * gone (deleted accounts) are skipped: they can no longer contribute
+ * preferences.
  */
 const sessionMembersStatement = (db: D1Database, sessionId: string) =>
   db
@@ -288,6 +291,8 @@ const sessionMembersStatement = (db: D1Database, sessionId: string) =>
       `SELECT sm.user_id, sm.rough_day, u.name,
               p.comfort_titles, p.watchlist, p.vibes, p.dealbreakers, p.streaming_services
        FROM session_members sm
+       JOIN movie_sessions ms ON ms.id = sm.session_id
+       JOIN group_members gm ON gm.group_id = ms.group_id AND gm.user_id = sm.user_id
        JOIN users u ON u.id = sm.user_id
        LEFT JOIN profiles p ON p.user_id = sm.user_id
        WHERE sm.session_id = ?`
@@ -428,13 +433,25 @@ export interface InsertRecommendationArgs {
   candidateSnapshot: number[];
 }
 
-/** Persists one matching round's full record for history and the Sonnet/Opus A/B. */
-export async function insertRecommendation(db: D1Database, args: InsertRecommendationArgs): Promise<void> {
-  await db
+/**
+ * Persists one matching round's full record for history and the Sonnet/Opus A/B.
+ * Returns false, storing nothing, when someone in the taste map no longer has an
+ * account: a round takes long enough for that to happen, and by the time it
+ * lands the deletion has already scrubbed every round it could see.
+ */
+export async function insertRecommendation(
+  db: D1Database,
+  args: InsertRecommendationArgs
+): Promise<boolean> {
+  const memberIds = args.aiResponse.tasteMap.members.map((member) => member.userId);
+  const { meta } = await db
     .prepare(
       `INSERT INTO recommendations (id, session_id, round_number, ai_response, kept_tmdb_ids, removed_tmdb_ids,
          steering_feedback, model, prompt_version, candidate_snapshot, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+       WHERE NOT EXISTS (
+         SELECT 1 FROM json_each(?) member WHERE member.value NOT IN (SELECT id FROM users)
+       )`
     )
     .bind(
       crypto.randomUUID(),
@@ -447,7 +464,9 @@ export async function insertRecommendation(db: D1Database, args: InsertRecommend
       MATCHING_MODEL,
       PROMPT_VERSION,
       JSON.stringify(args.candidateSnapshot),
-      new Date().toISOString()
+      new Date().toISOString(),
+      JSON.stringify(memberIds)
     )
     .run();
+  return meta.changes === 1;
 }
