@@ -226,6 +226,9 @@ describe("ritual stepper", () => {
     const notice = await screen.findByText(/^Saved\./);
     expect(notice.getAttribute("aria-live")).toBe("polite");
     expect(notice.textContent).toContain("Arrival");
+    // Below the next step's content it was a screen and a half down the page.
+    const heading = screen.getByRole("heading", { level: 1 });
+    expect(notice.compareDocumentPosition(heading)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(notice.textContent).toContain("try again in a little while");
     expect(screen.queryByRole("alert")).toBeNull();
   });

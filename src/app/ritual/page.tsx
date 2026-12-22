@@ -274,6 +274,16 @@ function Ritual() {
     <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[680px] px-md pb-4xl pt-2xl">
       <ProgressSteps steps={steps} current={step} onStepSelect={setStep} />
 
+      {/* Mounted whether or not it has anything to say: a polite region added to
+          the page at the same moment as its text is announced inconsistently.
+          Above the step, because the save it reports on is what opened the step. */}
+      <p
+        aria-live="polite"
+        className={`max-w-[62ch] text-sm text-amber ${skipped === null ? "" : "mt-lg"}`}
+      >
+        {skipped ?? ""}
+      </p>
+
       <div className="mt-2xl">
         {step === 0 && (
           <>
@@ -361,15 +371,6 @@ function Ritual() {
           </>
         )}
       </div>
-
-      {/* Mounted whether or not it has anything to say: a polite region added to
-          the page at the same moment as its text is announced inconsistently. */}
-      <p
-        aria-live="polite"
-        className={`max-w-[62ch] text-sm text-amber ${skipped === null ? "" : "mt-lg"}`}
-      >
-        {skipped ?? ""}
-      </p>
 
       {saveError !== null && (
         <p role="alert" className="mt-lg text-sm text-ember">
