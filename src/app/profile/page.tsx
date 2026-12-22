@@ -3,9 +3,9 @@
 "use client";
 
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from "react";
-import { useRouter } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
 import { AuthGate } from "@/components/auth-gate";
+import { leaveSignedOut } from "@/components/auth-provider";
 import { ProfileEditor, type ProfileDraft } from "@/components/profile-editor";
 import { ToggleRow } from "@/components/toggle-row";
 import type { TitleRef } from "@/components/title-search";
@@ -49,7 +49,6 @@ function Section({
 
 export default function ProfilePage() {
   const { user, signOut } = useAuth();
-  const router = useRouter();
 
   const [draft, setDraft] = useState<ProfileDraft | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
@@ -136,7 +135,7 @@ export default function ProfilePage() {
         setDeleting(false);
         return;
       }
-      router.replace("/");
+      leaveSignedOut();
     } catch {
       setDeleteError("We couldn't delete your account just now.");
       setDeleting(false);

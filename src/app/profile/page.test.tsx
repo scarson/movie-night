@@ -330,7 +330,11 @@ describe("profile settings", () => {
     expect(screen.getByTestId("confirm-delete").hasAttribute("disabled")).toBe(false);
   });
 
-  it("deletes the account and sends the visitor home", async () => {
+  it("deletes the account and leaves with a full page load, not a client navigation", async () => {
+    // The auth context outlives a client navigation, so router.replace("/") lands
+    // on a landing page that still sees a user and bounces them to /tonight.
+    const location = { href: "https://app.example/profile" };
+    vi.stubGlobal("location", location);
     const calls = stubApi();
     await renderProfile();
 
@@ -345,7 +349,8 @@ describe("profile settings", () => {
     expect(calls.filter((c) => c.url === "/api/user/account" && c.method === "DELETE")).toHaveLength(
       1
     );
-    expect(replace).toHaveBeenCalledWith("/");
+    expect(location.href).toBe("/");
+    expect(replace).not.toHaveBeenCalled();
   });
 
   it("stays put and explains itself when deletion fails", async () => {
