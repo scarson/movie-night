@@ -81,13 +81,18 @@ function seedRecommendation(
     .run();
 }
 
-function seedTitle(db: D1Database, tmdbId: number, title: string, opts: { lastRefreshedAt?: string | null } = {}) {
+function seedTitle(db: D1Database, tmdbId: number, title: string, opts: { lastRefreshedAt?: string | null; contentType?: "movie" | "tv" } = {}) {
   return db
     .prepare(
       `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, poster_path, popularity, streaming, last_refreshed_at, created_at)
-       VALUES (?, 'movie', ?, 2020, '["Drama"]', 'Synopsis.', '/p.jpg', 50, '{"flatrate":["Netflix"]}', ?, '2026-01-01T00:00:00.000Z')`
+       VALUES (?, ?, ?, 2020, '["Drama"]', 'Synopsis.', '/p.jpg', 50, '{"flatrate":["Netflix"]}', ?, '2026-01-01T00:00:00.000Z')`
     )
-    .bind(tmdbId, title, opts.lastRefreshedAt === undefined ? "2026-07-01T00:00:00.000Z" : opts.lastRefreshedAt)
+    .bind(
+      tmdbId,
+      opts.contentType ?? "movie",
+      title,
+      opts.lastRefreshedAt === undefined ? "2026-07-01T00:00:00.000Z" : opts.lastRefreshedAt
+    )
     .run();
 }
 
@@ -607,6 +612,18 @@ describe("titles helpers", () => {
     });
     expect(map[155].lastRefreshedAt).toBeNull();
     expect(map[999]).toBeUndefined();
+  });
+
+  it("getTitlesMap ignores TV rows, including one sharing a film's id", async () => {
+    // titles is keyed by (tmdb_id, content_type), so one id can name a film and a show.
+    const db = createFakeD1(loadMigration());
+    await seedTitle(db, 27205, "Inception");
+    await seedTitle(db, 27205, "Show With The Film's Id", { contentType: "tv" });
+    await seedTitle(db, 1399, "Show", { contentType: "tv" });
+
+    const map = await getTitlesMap(db, [27205, 1399]);
+
+    expect(Object.entries(map).map(([id, summary]) => [id, summary.title])).toEqual([["27205", "Inception"]]);
   });
 
   it("getTitlesMap returns an empty object for no ids", async () => {
