@@ -41,8 +41,13 @@ export interface SchemaSnapshot {
 
 const TABLE_LEVEL_CONSTRAINTS = new Set(["primary", "foreign", "unique", "check", "constraint"]);
 
-/** The column names declared by a stored `CREATE TABLE` statement. */
-export function columnsFromCreateTable(sql: string): string[] {
+/**
+ * The column names declared by a stored `CREATE TABLE` statement. SQLite stores
+ * the DDL as written, inline comments included, and a comment's own commas and
+ * brackets would otherwise be read as column boundaries.
+ */
+export function columnsFromCreateTable(storedSql: string): string[] {
+  const sql = stripComments(storedSql);
   if (!/^\s*CREATE\s+(?:TEMP\s+|TEMPORARY\s+)?TABLE\b/i.test(sql)) return [];
 
   const open = sql.indexOf("(");
