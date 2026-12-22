@@ -37,7 +37,7 @@ export async function GET(request: NextRequest) {
   const stateCookie = request.cookies.get("mn-oauth-state")?.value;
   const codeVerifier = request.cookies.get("mn-oauth-verifier")?.value;
 
-  // Parse returnTo from state cookie (used for the cancel redirect)
+  // Parse returnTo from state cookie (used for the cancel and failure redirects)
   let returnTo = "/";
   if (stateCookie) {
     try {
@@ -48,12 +48,15 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // The landing page is the only one that explains a failed sign-in: every other
-  // page sends a signed-out visitor there and would drop the code on the way.
+  // The landing page is the only one that explains a failed sign-in: most others
+  // send a signed-out visitor there and would drop the code on the way. returnTo
+  // goes along so that signing in again still leads to, say, an invite.
   // `detail` must never carry an email, a name, a token or the OAuth code.
   const failTo = (code: LandingNoticeCode, detail: LogFields = {}): NextResponse => {
     logEvent("auth_failed", { stage: code, ...detail }, console.error);
-    return NextResponse.redirect(new URL(`/?error=${code}`, request.url));
+    const landing = new URL(`/?error=${code}`, request.url);
+    if (returnTo !== "/") landing.searchParams.set("returnTo", returnTo);
+    return NextResponse.redirect(landing);
   };
 
   const error = request.nextUrl.searchParams.get("error");

@@ -1,5 +1,5 @@
-// ABOUTME: Reads a request's JSON object with a size limit enforced while streaming, so an
-// ABOUTME: oversized body is refused before it is held in memory. Shared by every JSON route.
+// ABOUTME: Reads a request's JSON object with a size limit, so an oversized body is refused
+// ABOUTME: before it is decoded and parsed. Shared by every JSON route.
 
 /** Several times the largest body any route accepts; field limits do the fine-grained work. */
 export const MAX_JSON_BODY_BYTES = 64 * 1024;
@@ -19,7 +19,9 @@ const TOO_LARGE: JsonObjectRead = {
  * non-null; a refusal is ready to send as `{ error }` with its `status`.
  *
  * Counts what arrives rather than trusting Content-Length, which a client can
- * omit or misstate.
+ * omit or misstate. This saves the parsing, not the memory: OpenNext has read
+ * the whole body before a route runs, so only Cloudflare's own request limit
+ * bounds what the Worker holds.
  */
 export async function readJsonObject(request: Request): Promise<JsonObjectRead> {
   if (request.body === null) return INVALID;

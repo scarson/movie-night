@@ -3,13 +3,17 @@
 "use client";
 
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 
 export function Nav() {
   const { user, loading, failed, signIn, signOut } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
-  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const pathname = usePathname();
+  // Kept with the page it happened on: the header outlives the page, and the
+  // message would otherwise follow the person around the app.
+  const [signOutError, setSignOutError] = useState<{ message: string; pathname: string } | null>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
 
@@ -40,7 +44,8 @@ export function Nav() {
     // keyboard user is still on this page and needs somewhere to be.
     menuButtonRef.current?.focus();
     setSignOutError(null);
-    setSignOutError(await signOut());
+    const message = await signOut();
+    if (message !== null) setSignOutError({ message, pathname });
   };
 
   const displayName = user?.name.trim() || "You";
@@ -117,9 +122,9 @@ export function Nav() {
           </button>
         )}
       </header>
-      {signOutError !== null && (
+      {signOutError !== null && signOutError.pathname === pathname && (
         <p role="alert" className="mx-auto w-full max-w-[680px] px-md text-sm text-ember">
-          {signOutError}
+          {signOutError.message}
         </p>
       )}
     </>

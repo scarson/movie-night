@@ -156,7 +156,8 @@ describe("GET /api/auth/google/callback", () => {
     ): void {
       const location = locationOf(response);
       expect(location.origin + location.pathname).toBe(`${ORIGIN}/`);
-      expect([...location.searchParams]).toEqual([["error", code]]);
+      expect(location.searchParams.get("error")).toBe(code);
+      expect([...location.searchParams.keys()].filter((key) => key !== "returnTo")).toEqual(["error"]);
       expect(landingNotice(code)).not.toBeNull();
       expect(response.headers.getSetCookie().join()).not.toContain("mn-refresh=");
       expect(logged.map((line) => JSON.parse(line))).toEqual([
@@ -176,6 +177,13 @@ describe("GET /api/auth/google/callback", () => {
     it("with a state that does not match", async () => {
       const { cookie } = await begin("/tonight");
       expectFailure(await callback({ state: "other", code: "c" }, cookie), "state_mismatch");
+    });
+
+    it("without forgetting the invite they arrived with", async () => {
+      const { cookie, state } = await begin("/groups/join/AB23CDEF");
+      const location = locationOf(await callback({ state }, cookie));
+      expect(location.pathname).toBe("/");
+      expect(location.searchParams.get("returnTo")).toBe("/groups/join/AB23CDEF");
     });
 
     it("without a code", async () => {

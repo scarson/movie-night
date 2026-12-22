@@ -80,7 +80,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const signIn = (returnTo?: string) => {
-    const target = returnTo ?? window.location.pathname;
+    // After a failed attempt the landing page's address still says where the
+    // person was going. The sign-in route validates it like any other returnTo.
+    const interrupted = new URLSearchParams(window.location.search).get("returnTo");
+    const target = interrupted ?? returnTo ?? window.location.pathname;
     window.location.href = googleSignInUrl(target);
   };
 
