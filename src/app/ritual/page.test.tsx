@@ -499,4 +499,38 @@ describe("the mood back-edge", () => {
     expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
     expect(screen.getByRole("button", { name: /back to the mood/i })).toBeTruthy();
   });
+
+  it("says so, and points home, for a group the visitor is not in", async () => {
+    search = "group=g1";
+    stubApi({ group: { status: 404, body: { error: "Group not found" } } });
+    render(
+      <AuthProvider>
+        <Ritual />
+      </AuthProvider>
+    );
+
+    expect(await screen.findByRole("heading", { level: 1, name: /can't find that group/i })).toBeTruthy();
+    expect(screen.getByRole("link", { name: /back to tonight/i }).getAttribute("href")).toBe("/tonight");
+    // Neither a match nor a reload can work, so neither is offered.
+    expect(screen.queryByRole("button", { name: /continue/i })).toBeNull();
+    expect(screen.queryByText(/reload|still for the whole group/i)).toBeNull();
+  });
+
+  it("offers the hub, not a retry, when session creation says the group is gone", async () => {
+    search = "group=g1";
+    const calls = stubApi({
+      session: { status: 403, body: { error: "You're not a member of this group", kind: "left_group" } },
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    await renderRitual();
+    await advanceToMood(calls, 2);
+
+    fireEvent.click(screen.getByRole("button", { name: /find our match/i }));
+    await waitFor(() => expect(calls).toHaveLength(2));
+    await settleNarrative();
+
+    expect((await screen.findByRole("alert")).textContent).toContain("not a member");
+    expect(screen.queryByRole("button", { name: /try again/i })).toBeNull();
+    expect(screen.getByRole("link", { name: /back to tonight/i }).getAttribute("href")).toBe("/tonight");
+  });
 });

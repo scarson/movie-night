@@ -90,7 +90,10 @@ export async function POST(request: NextRequest) {
   } catch (err) {
     if (err instanceof NotGroupMemberError) {
       return withAuthHeaders(
-        NextResponse.json({ error: "You're not a member of this group" }, { status: 403 }),
+        NextResponse.json(
+          { error: "You're not a member of this group", kind: "left_group" },
+          { status: 403 }
+        ),
         headers
       );
     }

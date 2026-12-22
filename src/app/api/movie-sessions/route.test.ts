@@ -154,6 +154,11 @@ describe("POST /api/movie-sessions", () => {
 
     const response = await post("outsider", validBody());
     expect(response.status).toBe(403);
+    // The kind is what tells a client that repeating the request cannot help.
+    expect(await response.json()).toEqual({
+      error: "You're not a member of this group",
+      kind: "left_group",
+    });
 
     const { results } = await db.prepare("SELECT * FROM movie_sessions").all();
     expect(results).toHaveLength(0);
