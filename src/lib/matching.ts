@@ -6,9 +6,9 @@ import { APIError, APIConnectionError } from "@anthropic-ai/sdk";
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import { GENRE_TAG_TO_TMDB, GENRE_TAGS } from "@/config/tags";
 import { parseJsonColumn, chunk, D1_IN_CHUNK_SIZE } from "@/lib/db";
-import { MATCHING_RESPONSE_SCHEMA, type MatchingResponse, type Recommendation } from "@/types/matching";
+import { matchingResponseSchema, type MatchingResponse, type Recommendation } from "@/types/matching";
 
-export const PROMPT_VERSION = "p1.3";
+export const PROMPT_VERSION = "p1.4";
 export const MATCHING_MODEL = "claude-sonnet-5";
 
 // ── Input clamps (enforced here as defense-in-depth; routes also validate) ──
@@ -336,8 +336,29 @@ function computeWeightNote(members: PromptMember[]): string {
   return `Preference weighting (PRIVATE — apply silently): lean generously toward the group's shared comfort zone rather than a strict average of individual preferences. Never surface this weighting in any output: do not mention it or name whose preferences were prioritized.`;
 }
 
+export interface MatchingPrompt {
+  system: string;
+  user: string;
+  /** The ids stated in the member blocks, in member order. */
+  memberIds: string[];
+}
+
+/**
+ * What a member is called in the prompt's structured fields. Two members can
+ * share a name, and the database id is personal data the model has no use for,
+ * so each block carries its position instead. bindMembers() maps it back.
+ */
+function promptMemberId(index: number): string {
+  return `m${index + 1}`;
+}
+
+/** A member's name exactly as the prompt spells it, and so as the prose will. */
+function promptMemberName(name: string): string {
+  return sanitizePromptText(name, MAX_NAME_CHARS);
+}
+
 /** Builds the member-generic system + user prompt pair for a matching call. */
-export function buildMatchingPrompt(input: MatchingPromptInput): { system: string; user: string } {
+export function buildMatchingPrompt(input: MatchingPromptInput): MatchingPrompt {
   const roleLine = input.solo
     ? "You are a movie recommendation engine for a solo movie night. Your job is to analyze the viewer's taste profile and recommend movies that fit it and tonight's mood."
     : "You are a movie recommendation engine for a group movie night. Your job is to analyze each member's taste profile, find where their tastes overlap, and recommend movies that work for everyone.";
@@ -392,9 +413,10 @@ export function buildMatchingPrompt(input: MatchingPromptInput): { system: strin
       ? "overlap describes where the tastes of the members who have saved something converge, and never claims convergence with a member marked NOTHING SAVED; tensionPoints names the key taste conflicts among those members."
       : "overlap describes where their tastes converge; tensionPoints names the key taste conflicts.";
 
+  const idRule = "Never write an Id in any other field: refer to people by name.";
   const tasteMapNote = input.solo
-    ? `TASTE MAP: This is a solo session. tasteMap.members must contain exactly one entry (the viewer, identified by their userId). ${soloOverlap}`
-    : `TASTE MAP: tasteMap.members must contain exactly one entry per member (identified by their userId). ${groupOverlap}`;
+    ? `TASTE MAP: This is a solo session. tasteMap.members must contain exactly one entry, for the viewer, with userId set to the value on their Id line. ${idRule} ${soloOverlap}`
+    : `TASTE MAP: tasteMap.members must contain exactly one entry per member, with userId set to the value on that member's Id line. ${idRule} ${groupOverlap}`;
 
   const toneNote = input.solo
     ? "Tone for conversational: Warm and clear but not performatively familiar. Explain reasoning like a thoughtful reviewer, not a friend. Address the viewer directly by name. Plain text — bold with **Title** markers is allowed, no other markup."
@@ -425,8 +447,8 @@ ${tasteMapNote}${emptyProfileNote}
 
 ${toneNote}`;
 
-  const memberBlocks = input.members.map((m) => {
-    const name = sanitizePromptText(m.name, MAX_NAME_CHARS);
+  const memberIds = input.members.map((_, index) => promptMemberId(index));
+  const memberBlocks = input.members.map((m, index) => {
     // Without this line an empty profile is three "None selected" values and two
     // "None" ones, which reads as a description of someone rather than an absence
     // of one.
@@ -436,7 +458,10 @@ ${toneNote}`;
       // services, which this predicate excludes and the block still lists two
       // lines below. The first wording was falsified inside its own block.
       : "\n- NOTHING SAVED: this member has saved no taste preferences.";
-    return `Member: ${name}${emptyNote}
+    // On its own line, so that a name, which cannot contain a line break, can
+    // never state one.
+    return `Member: ${promptMemberName(m.name)}
+- Id: ${memberIds[index]}${emptyNote}
 - Comfort movies: ${listOr(clampTitleList(m.comfortTitles), "None selected")}
 - Watchlist: ${listOr(clampTitleList(m.watchlist), "None selected")}
 - Vibes: ${listOr(clampTags(m.vibes), "None selected")}
@@ -468,7 +493,7 @@ ${candidateLines.join("\n")}
 
 Analyze the profiles and recommend movies.`;
 
-  return { system, user };
+  return { system, user, memberIds };
 }
 
 // ── Response parsing ─────────────────────────────────────────
@@ -592,6 +617,30 @@ export function parseMatchingResponse(text: string, validTmdbIds: Set<number>): 
   return { response, droppedIds };
 }
 
+/**
+ * Re-keys the taste map from the prompt's member ids to database ids. Identity
+ * is ours, not the model's: account deletion finds a person's entry by userId
+ * and an irreversible scrub cannot rest on a generated string. Entries must
+ * cover the members exactly once each; anything else is malformed.
+ */
+function bindMembers(response: MatchingResponse, members: PromptMember[]): MatchingResponse {
+  // Lower-cased because constrained decoding can return an enum value in another case.
+  const byId = new Map(
+    response.tasteMap.members.map((entry) => [entry.userId.trim().toLowerCase(), entry])
+  );
+  if (response.tasteMap.members.length !== members.length) throw new MatchingError("malformed");
+  const bound = members.map((member, index) => {
+    const entry = byId.get(promptMemberId(index));
+    if (!entry) throw new MatchingError("malformed");
+    return {
+      ...entry,
+      userId: member.userId,
+      name: stripAngleBrackets(promptMemberName(member.name)),
+    };
+  });
+  return { ...response, tasteMap: { ...response.tasteMap, members: bound } };
+}
+
 // ── Anthropic call ───────────────────────────────────────────
 
 export interface MatchingClient {
@@ -627,7 +676,7 @@ interface ClaudeCallResult {
  */
 export async function callClaude(
   env: { ANTHROPIC_API_KEY: string },
-  prompt: { system: string; user: string },
+  prompt: MatchingPrompt,
   clientFactory: MatchingClientFactory = defaultClientFactory
 ): Promise<ClaudeCallResult> {
   const client = clientFactory(env.ANTHROPIC_API_KEY);
@@ -641,7 +690,7 @@ export async function callClaude(
       thinking: { type: "adaptive" },
       output_config: {
         effort: "medium",
-        format: { type: "json_schema", schema: MATCHING_RESPONSE_SCHEMA },
+        format: { type: "json_schema", schema: matchingResponseSchema(prompt.memberIds) },
       },
     });
   } catch (err) {
@@ -722,7 +771,8 @@ export async function runMatching(options: RunMatchingOptions): Promise<Matching
       failure = new MatchingError("malformed");
     } else {
       try {
-        parsed = parseMatchingResponse(call.text, validTmdbIds);
+        const { response, droppedIds } = parseMatchingResponse(call.text, validTmdbIds);
+        parsed = { response: bindMembers(response, input.members), droppedIds };
       } catch (err) {
         if (!(err instanceof MatchingError)) throw err;
         failure = err;

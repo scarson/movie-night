@@ -26,13 +26,12 @@ function userPrompt(body: unknown): string {
 
 export function responseFromPrompt(prompt: string, picks: number): MatchingResponse {
   const names = [...prompt.matchAll(/^Member: (.+)$/gm)].map((match) => match[1]);
+  const ids = [...prompt.matchAll(/^- Id: (\S+)$/gm)].map((match) => match[1]);
   const candidateIds = [...prompt.matchAll(/^(\d+) \| /gm)].map((match) => Number(match[1]));
   return {
     tasteMap: {
-      members: names.map((name) => ({
-        // The real model is not told any ids either, so whatever comes back here
-        // has to be treated as invented.
-        userId: name.toLowerCase(),
+      members: names.map((name, i) => ({
+        userId: ids[i],
         name,
         summary: `${name} likes a film that takes its time and trusts them to keep up.`,
         primaryVibes: ["Slow-Burn", "Cerebral"],

@@ -103,6 +103,14 @@ CREATE INDEX idx_recommendations_session ON recommendations(session_id);
 CREATE INDEX idx_movie_sessions_group ON movie_sessions(group_id);
 ```
 
+- [ ] `0005_solo_group_cascade_index.sql` — index-only and re-appliable. Account
+      deletion removes the user's solo group, which cascades into
+      `movie_sessions`; without this index that delete scans the whole table.
+
+```bash
+npx wrangler d1 execute movie-night-db --remote --file=migrations/0005_solo_group_cascade_index.sql
+```
+
 ### The local database
 
 `npm run migrate:local` applies every file in `migrations/` in filename order,

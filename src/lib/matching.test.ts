@@ -5,7 +5,8 @@ import { describe, it, expect, vi } from "vitest";
 import { APIError, APIConnectionError, APIConnectionTimeoutError } from "@anthropic-ai/sdk";
 import type { Message, MessageCreateParamsNonStreaming } from "@anthropic-ai/sdk/resources/messages";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
-import { MATCHING_RESPONSE_SCHEMA, type MatchingResponse } from "@/types/matching";
+import { apiMessage, modelReply, type ModelReply } from "@/test/model-reply";
+import { MATCHING_RESPONSE_SCHEMA, matchingResponseSchema, type MatchingResponse } from "@/types/matching";
 import {
   selectCandidates,
   buildMatchingPrompt,
@@ -113,19 +114,7 @@ function validResponse(tmdbIds: number[]): MatchingResponse {
   };
 }
 
-/** The injected fake client MUST return a leading thinking block (plan requirement). */
-function apiMessage(text: string, stopReason = "end_turn"): Message {
-  return {
-    content: [
-      { type: "thinking", thinking: "", signature: "x" },
-      { type: "text", text },
-    ],
-    stop_reason: stopReason,
-    usage: { input_tokens: 100, output_tokens: 200 },
-  } as unknown as Message;
-}
-
-function fakeClientFactory(outcomes: Array<Message | Error>) {
+function fakeClientFactory(outcomes: Array<Message | Error | ModelReply>) {
   const created: MessageCreateParamsNonStreaming[] = [];
   const apiKeys: string[] = [];
   let call = 0;
@@ -138,7 +127,7 @@ function fakeClientFactory(outcomes: Array<Message | Error>) {
           const outcome = outcomes[Math.min(call, outcomes.length - 1)];
           call++;
           if (outcome instanceof Error) throw outcome;
-          return outcome;
+          return typeof outcome === "function" ? outcome(params) : outcome;
         },
       },
     };
@@ -343,6 +332,28 @@ describe("buildMatchingPrompt", () => {
   it("includes the injection guardrail verbatim in the system prompt", () => {
     const { system } = buildMatchingPrompt(promptInput());
     expect(system).toContain(GUARDRAIL);
+  });
+
+  describe("member identity", () => {
+    it("gives every member an id on its own line, and never the database id", () => {
+      const { user } = buildMatchingPrompt(promptInput());
+      const blocks = user.split("Member: ").slice(1);
+
+      expect(blocks[0]).toMatch(/^Ana\n- Id: m1\n/);
+      expect(blocks[1]).toMatch(/^Ben\n- Id: m2\n/);
+      expect(user).not.toContain("u-ana");
+      expect(user).not.toContain("u-ben");
+    });
+
+    it.each([
+      ["group", promptInput()],
+      ["solo", promptInput({ members: [member("Ana")], solo: true })],
+    ])("tells the model to answer with that id and keep it out of the prose (%s)", (_label, input) => {
+      const { system } = buildMatchingPrompt(input);
+
+      expect(system).toMatch(/userId set to .* Id line/);
+      expect(system).toContain("Never write an Id in any other field");
+    });
   });
 
   describe("a member who has saved nothing", () => {
@@ -635,7 +646,7 @@ describe("buildMatchingPrompt", () => {
     });
 
     it("PROMPT_VERSION is bumped so a round is attributable to this prompt", () => {
-      expect(PROMPT_VERSION).toBe("p1.3");
+      expect(PROMPT_VERSION).toBe("p1.4");
     });
   });
 
@@ -1039,7 +1050,7 @@ describe("parseMatchingResponse", () => {
 describe("runMatching", () => {
   it("calls the API with the locked parameters and returns the parsed response", async () => {
     const response = validResponse([1, 2, 3, 4, 5]);
-    const { factory, created, apiKeys } = fakeClientFactory([apiMessage(JSON.stringify(response))]);
+    const { factory, created, apiKeys } = fakeClientFactory([modelReply(response)]);
     const log = vi.fn();
 
     const result = await runMatching({
@@ -1059,7 +1070,7 @@ describe("runMatching", () => {
     expect(params.thinking).toEqual({ type: "adaptive" });
     expect(params.output_config).toEqual({
       effort: "medium",
-      format: { type: "json_schema", schema: MATCHING_RESPONSE_SCHEMA },
+      format: { type: "json_schema", schema: matchingResponseSchema(["m1", "m2"]) },
     });
     expect(typeof params.system).toBe("string");
     expect(params.messages).toHaveLength(1);
@@ -1068,7 +1079,7 @@ describe("runMatching", () => {
 
   it("extracts the text block even though a thinking block comes first, and logs the structured line", async () => {
     const response = validResponse([1, 2, 3]);
-    const { factory } = fakeClientFactory([apiMessage(JSON.stringify(response))]);
+    const { factory } = fakeClientFactory([modelReply(response)]);
     const log = vi.fn();
 
     await runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log });
@@ -1094,7 +1105,7 @@ describe("runMatching", () => {
 
   it("logs dropped ids when recommendations are filtered", async () => {
     const response = validResponse([1, 2, 3, 999]);
-    const { factory } = fakeClientFactory([apiMessage(JSON.stringify(response))]);
+    const { factory } = fakeClientFactory([modelReply(response)]);
     const log = vi.fn();
 
     const result = await runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log });
@@ -1104,11 +1115,91 @@ describe("runMatching", () => {
     expect(line.dropped_ids).toEqual([999]);
   });
 
+  describe("binding taste-map entries to members", () => {
+    /** The reply a model would send, with its member list replaced by `rewrite`. */
+    function replyWithMembers(
+      rewrite: (members: MatchingResponse["tasteMap"]["members"]) => MatchingResponse["tasteMap"]["members"]
+    ): ModelReply {
+      return (params) => {
+        const sent = modelReply(validResponse([1, 2, 3]))(params);
+        const text = sent.content.find((block) => block.type === "text")!;
+        const body = JSON.parse((text as { text: string }).text) as MatchingResponse;
+        body.tasteMap.members = rewrite(body.tasteMap.members);
+        return apiMessage(JSON.stringify(body));
+      };
+    }
+
+    const run = (outcomes: Array<Message | Error | ModelReply>, input = promptInput()) => {
+      const { factory, created } = fakeClientFactory(outcomes);
+      const result = runMatching({ env: ENV, input, context: CONTEXT, clientFactory: factory, log: vi.fn() });
+      return { result, created };
+    };
+
+    it("replaces the prompt id with the database id and the name with the member's own", async () => {
+      const { result } = run([
+        replyWithMembers((members) => members.map((m) => ({ ...m, name: "whatever the model wrote" }))),
+      ]);
+
+      expect((await result).tasteMap.members.map(({ userId, name }) => ({ userId, name }))).toEqual([
+        { userId: "u-ana", name: "Ana" },
+        { userId: "u-ben", name: "Ben" },
+      ]);
+    });
+
+    it("matches entries by id, not position, and returns them in member order", async () => {
+      const { result } = run([replyWithMembers((members) => [...members].reverse())]);
+      const { members } = (await result).tasteMap;
+
+      expect(members.map((m) => m.userId)).toEqual(["u-ana", "u-ben"]);
+      expect(members.map((m) => m.summary)).toEqual(["Loves slow-burn dramas.", "Prefers thrillers."]);
+    });
+
+    it("accepts an id returned in the other case, which an enum does not rule out", async () => {
+      const { result } = run([
+        replyWithMembers((members) => members.map((m) => ({ ...m, userId: m.userId.toUpperCase() }))),
+      ]);
+
+      expect((await result).tasteMap.members.map((m) => m.userId)).toEqual(["u-ana", "u-ben"]);
+    });
+
+    it.each<[string, Parameters<typeof replyWithMembers>[0]]>([
+      ["an invented id", ([first, second]) => [first, { ...second, userId: "ben" }]],
+      ["a missing member", ([first]) => [first]],
+      ["the same member twice", ([first]) => [first, first]],
+      ["an extra entry", ([first, second]) => [first, second, second]],
+    ])("treats %s as malformed and retries once", async (_label, rewrite) => {
+      const { result, created } = run([replyWithMembers(rewrite), modelReply(validResponse([1, 2, 3]))]);
+
+      expect((await result).tasteMap.members.map((m) => m.userId)).toEqual(["u-ana", "u-ben"]);
+      expect(created).toHaveLength(2);
+    });
+
+    it("constrains userId to the ids this prompt states", async () => {
+      const { result, created } = run([modelReply(validResponse([1, 2, 3]))]);
+      await result;
+
+      const format = created[0].output_config!.format as unknown as {
+        schema: typeof MATCHING_RESPONSE_SCHEMA;
+      };
+      const memberSchema = format.schema.properties.tasteMap.properties.members.items;
+      expect(memberSchema.properties.userId).toEqual({ type: "string", enum: ["m1", "m2"] });
+    });
+
+    it("stores the name as the prompt showed it, so the prose and the entry agree", async () => {
+      const { result } = run(
+        [modelReply(validResponse([1, 2, 3]))],
+        promptInput({ members: [member("  Ana\n<b>Lee</b> "), member("Ben")] })
+      );
+
+      expect((await result).tasteMap.members[0].name).toBe("Ana bLee/b");
+    });
+  });
+
   it("treats stop_reason max_tokens as malformed and retries once", async () => {
     const good = validResponse([1, 2, 3]);
     const { factory, created } = fakeClientFactory([
       apiMessage("truncated {", "max_tokens"),
-      apiMessage(JSON.stringify(good)),
+      modelReply(good),
     ]);
     const log = vi.fn();
 
@@ -1158,7 +1249,7 @@ describe("runMatching", () => {
 
   it("does NOT retry thin_results", async () => {
     const thin = validResponse([1, 2]);
-    const { factory, created } = fakeClientFactory([apiMessage(JSON.stringify(thin))]);
+    const { factory, created } = fakeClientFactory([modelReply(thin)]);
     const log = vi.fn();
 
     await expect(

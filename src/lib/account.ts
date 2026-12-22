@@ -1,6 +1,9 @@
 // ABOUTME: Account deletion — removes the user row while anonymizing records shared
 // ABOUTME: with other group/session members instead of cascading their deletion.
 
+import { SOLO_GROUP_NAME } from "@/lib/groups";
+import { logEvent } from "@/lib/log";
+import { RATE_LIMITS } from "@/lib/rate-limit";
 import type { MatchingResponse } from "@/types/matching";
 
 /** What a deleted user's name is replaced with everywhere it was persisted. */
@@ -21,12 +24,52 @@ function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Matches `name` as a whole word, so "Al" never touches "Alfredo". */
+function wholeWord(name: string, flags: string): RegExp {
+  return new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, flags);
+}
+
 /**
- * Replaces the user's name with DELETED_USER_LABEL in every persisted round of
- * every session they belong to — the structured tasteMap entry always, and the
- * four prose fields the model is told to write names into when it is safe to do
- * so. Operates on the parsed document, never on the serialized JSON, so it
- * cannot rewrite keys, other members' names, or unrelated values.
+ * What to look for in one round's text: each full name, then each first name,
+ * since the model is given "Alice Calloway" and may well write "Alice". A first
+ * name is matched case-sensitively because so many are also ordinary words —
+ * "Will" goes, "will" stays.
+ */
+function namePatterns(names: string[]): RegExp[] {
+  const longEnough = (name: string) => name.length >= MIN_FREE_TEXT_NAME_LENGTH;
+  // Longest first, so a name that contains another is replaced as one unit.
+  const full = [...new Set(names)].filter(longEnough).sort((a, b) => b.length - a.length);
+  const first = full
+    .map((name) => name.split(/\s+/))
+    .filter((words) => words.length > 1)
+    .map(([word]) => word)
+    .filter(longEnough);
+  return [
+    ...full.map((name) => wholeWord(name, "giu")),
+    ...[...new Set(first)].map((name) => wholeWord(name, "gu")),
+  ];
+}
+
+/** Applies `replace` to every string in a parsed document except the ids. */
+function mapText(value: unknown, replace: (text: string) => string): unknown {
+  if (typeof value === "string") return replace(value);
+  if (Array.isArray(value)) return value.map((entry) => mapText(entry, replace));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [
+        key,
+        key === "userId" ? entry : mapText(entry, replace),
+      ])
+    );
+  }
+  return value;
+}
+
+/**
+ * Removes the user from every persisted round of every session they belong to:
+ * their id and name in the tasteMap, and their name in any text the model wrote.
+ * Operates on the parsed document, never on the serialized JSON, so it cannot
+ * rewrite keys.
  *
  * The row set is bounded by (sessions the user belongs to) x (at most 10 rounds
  * each), so a sequential UPDATE per changed row is enough.
@@ -41,93 +84,70 @@ async function scrubNameFromRounds(
     .bind(userId)
     .first<{ name: string | null }>();
   if (!user) return;
-  const name = (user.name ?? "").trim();
 
   const { results } = await db
     .prepare(
-      `SELECT r.id, r.ai_response FROM recommendations r
+      `SELECT r.id, r.session_id, r.ai_response FROM recommendations r
        JOIN session_members sm ON sm.session_id = r.session_id
        WHERE sm.user_id = ?`
     )
     .bind(userId)
-    .all<{ id: string; ai_response: string }>();
+    .all<{ id: string; session_id: string; ai_response: string }>();
 
-  const pattern =
-    name.length >= MIN_FREE_TEXT_NAME_LENGTH
-      ? new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(name)}(?![\\p{L}\\p{N}])`, "giu")
-      : null;
+  const { results: survivors } = await db
+    .prepare(
+      `SELECT other.session_id, u.name FROM session_members mine
+       JOIN session_members other ON other.session_id = mine.session_id AND other.user_id != mine.user_id
+       JOIN users u ON u.id = other.user_id
+       WHERE mine.user_id = ?`
+    )
+    .bind(userId)
+    .all<{ session_id: string; name: string | null }>();
 
   for (const row of results) {
     let doc: MatchingResponse;
     try {
       doc = JSON.parse(row.ai_response) as MatchingResponse;
     } catch {
-      log(JSON.stringify({ event: "scrub_unparseable_round", recommendationId: row.id }));
+      logEvent("scrub_unparseable_round", { recommendationId: row.id }, log);
       continue;
     }
 
-    let changed = false;
     const members = Array.isArray(doc?.tasteMap?.members) ? doc.tasteMap.members : [];
-
+    // users.name is refreshed from Google at every sign-in, so the name this
+    // round was written with can differ from the current one.
+    const names = [user.name];
     for (const member of members) {
-      if (member?.userId === userId && member.name !== DELETED_USER_LABEL) {
-        member.name = DELETED_USER_LABEL;
-        changed = true;
-      }
+      if (member?.userId !== userId) continue;
+      names.push(member.name);
+      member.userId = `deleted-${crypto.randomUUID().slice(0, 8)}`;
+      member.name = DELETED_USER_LABEL;
     }
 
-    // A surviving member with the same name turns a literal replacement into a
-    // scrub of THEIR name out of THEIR own record. The structured field above
-    // is keyed on userId and stays correct either way.
-    const sharedWithSurvivor = members.some(
-      (member) =>
-        member?.userId !== userId &&
-        typeof member?.name === "string" &&
-        member.name.trim().toLowerCase() === name.toLowerCase()
+    // Replacing a word that is also part of a surviving member's name would
+    // scrub THEM out of THEIR own record.
+    const survivorNames = survivors
+      .filter((survivor) => survivor.session_id === row.session_id)
+      .map((survivor) => survivor.name ?? "");
+    const patterns = namePatterns(
+      names.filter((name) => typeof name === "string").map((name) => name.trim())
     );
-
-    if (pattern && sharedWithSurvivor) {
-      log(JSON.stringify({ event: "scrub_name_shared_with_member", recommendationId: row.id }));
-    } else if (pattern) {
-      const scrub = (value: unknown): string | null => {
-        if (typeof value !== "string") return null;
-        const next = value.replace(pattern, DELETED_USER_LABEL);
-        return next === value ? null : next;
-      };
-
-      const conversational = scrub(doc.conversational);
-      if (conversational !== null) {
-        doc.conversational = conversational;
-        changed = true;
-      }
-
-      const overlapSummary = scrub(doc.tasteMap?.overlap?.summary);
-      if (overlapSummary !== null) {
-        doc.tasteMap.overlap.summary = overlapSummary;
-        changed = true;
-      }
-
-      for (const member of members) {
-        const summary = scrub(member?.summary);
-        if (summary !== null) {
-          member.summary = summary;
-          changed = true;
-        }
-      }
-
-      for (const rec of Array.isArray(doc?.recommendations) ? doc.recommendations : []) {
-        const explanation = scrub(rec?.explanation);
-        if (explanation !== null) {
-          rec.explanation = explanation;
-          changed = true;
-        }
-      }
+    const safePatterns = patterns.filter(
+      (pattern) => !survivorNames.some((name) => name.search(pattern) !== -1)
+    );
+    if (safePatterns.length < patterns.length) {
+      logEvent("scrub_name_shared_with_member", { recommendationId: row.id }, log);
     }
 
-    if (!changed) continue;
+    const scrubbed = JSON.stringify(
+      mapText(doc, (text) =>
+        safePatterns.reduce((result, pattern) => result.replace(pattern, DELETED_USER_LABEL), text)
+      )
+    );
+    if (scrubbed === row.ai_response) continue;
     await db
       .prepare("UPDATE recommendations SET ai_response = ? WHERE id = ?")
-      .bind(JSON.stringify(doc), row.id)
+      .bind(scrubbed, row.id)
       .run();
   }
 }
@@ -142,16 +162,35 @@ export async function deleteAccount(
   // failure order: a partial scrub leaves the account undeleted and retryable.
   await scrubNameFromRounds(db, userId, log);
 
-  // Per-row random sentinel: a fixed 'deleted' string would violate
-  // UNIQUE(session_id, user_id) once a second member of the same session
-  // deletes their account.
+  const scopes = Object.values(RATE_LIMITS).map((rule) => rule.scope);
+
   await db.batch([
+    // Nobody else can read a solo evening, so there is no shared history to
+    // keep. Cascades to its sessions and rounds. First, while the membership
+    // row that identifies the group still exists.
+    db.prepare(
+      `DELETE FROM groups WHERE name = ?
+         AND id IN (SELECT group_id FROM group_members WHERE user_id = ?)`
+    ).bind(SOLO_GROUP_NAME, userId),
+    // Typed text has no author column, and it cannot be scrubbed by name.
+    // Mood text belongs to whoever started the evening; steering feedback could
+    // be anyone's in the session, so all of it goes.
+    db.prepare(
+      `UPDATE recommendations SET steering_feedback = ''
+       WHERE session_id IN (SELECT session_id FROM session_members WHERE user_id = ?)`
+    ).bind(userId),
+    // Per-row random sentinel: a fixed 'deleted' string would violate
+    // UNIQUE(session_id, user_id) once a second member of the same session
+    // deletes their account.
     db.prepare(
       "UPDATE session_members SET user_id = 'deleted-' || lower(hex(randomblob(4))) WHERE user_id = ?"
     ).bind(userId),
     db.prepare(
-      "UPDATE movie_sessions SET initiated_by_user_id = 'deleted' WHERE initiated_by_user_id = ?"
+      "UPDATE movie_sessions SET initiated_by_user_id = 'deleted', mood_text = '' WHERE initiated_by_user_id = ?"
     ).bind(userId),
+    db.prepare(
+      `DELETE FROM rate_limit_log WHERE key = ? AND scope IN (${scopes.map(() => "?").join(", ")})`
+    ).bind(userId, ...scopes),
     db.prepare("DELETE FROM users WHERE id = ?").bind(userId),
   ]);
 }

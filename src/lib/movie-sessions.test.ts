@@ -2,6 +2,7 @@
 // ABOUTME: member-flag authorization, round counting, removed-id accumulation, rough-day privacy.
 
 import { describe, it, expect } from "vitest";
+import { PROMPT_VERSION } from "@/lib/matching";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
@@ -667,7 +668,7 @@ describe("insertRecommendation", () => {
       removed_tmdb_ids: "[2,3]",
       steering_feedback: "less gloomy",
       model: "claude-sonnet-5",
-      prompt_version: "p1.3",
+      prompt_version: PROMPT_VERSION,
       candidate_snapshot: "[1,2,3]",
     });
     expect(typeof row?.created_at).toBe("string");

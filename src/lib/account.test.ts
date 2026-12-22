@@ -5,6 +5,7 @@ import { describe, it, expect } from "vitest";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
 import type { MatchingResponse } from "@/types/matching";
 import { deleteAccount, DELETED_USER_LABEL } from "./account";
+import { RATE_LIMITS } from "./rate-limit";
 
 const NOW = "2026-01-01T00:00:00.000Z";
 
@@ -251,6 +252,83 @@ describe("deleteAccount", () => {
   });
 });
 
+describe("deleteAccount — records nobody else shares", () => {
+  async function seedSoloEvening(db: D1Database) {
+    await seedUser(db, "u1", "u1@example.com", "Alice");
+    await db
+      .prepare("INSERT INTO groups (id, name, invite_code, created_at) VALUES ('solo-u1', '__solo__', 'solo-u1', ?)")
+      .bind(NOW)
+      .run();
+    await seedGroupMember(db, "gm-solo", "solo-u1", "u1");
+    await seedMovieSession(db, "solo-sess", "solo-u1", "u1");
+    await seedSessionMember(db, "sm-solo", "solo-sess", "u1");
+    await seedRecommendation(db, "solo-rec", "solo-sess", JSON.stringify(round()));
+  }
+
+  it("deletes the solo group with its sessions and rounds", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedSoloEvening(db);
+
+    await deleteAccount(db, "u1");
+
+    for (const table of ["groups", "group_members", "movie_sessions", "session_members", "recommendations"]) {
+      const { results } = await db.prepare(`SELECT * FROM ${table}`).all();
+      expect(results, table).toEqual([]);
+    }
+  });
+
+  it("leaves another user's solo group alone", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedSoloEvening(db);
+    await seedUser(db, "u2", "u2@example.com", "Bob");
+
+    await deleteAccount(db, "u2");
+
+    expect(await db.prepare("SELECT id FROM recommendations WHERE id = 'solo-rec'").first()).not.toBeNull();
+  });
+
+  it("blanks what was typed: the mood on sessions they started, steering in any they joined", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedTwoMemberRound(db, "Alice", round());
+    await seedMovieSession(db, "sess2", "grp1", "u2");
+    await seedSessionMember(db, "sm3", "sess2", "u2");
+    await seedRecommendation(db, "rec2", "sess2", JSON.stringify(round()));
+    await db.prepare("UPDATE movie_sessions SET mood_text = 'private'").run();
+    await db.prepare("UPDATE recommendations SET steering_feedback = 'private'").run();
+
+    await deleteAccount(db, "u1");
+
+    const moods = await db.prepare("SELECT id, mood_text FROM movie_sessions ORDER BY id").all();
+    expect(moods.results).toEqual([
+      { id: "sess1", mood_text: "" },
+      { id: "sess2", mood_text: "private" },
+    ]);
+    const steering = await db.prepare("SELECT id, steering_feedback FROM recommendations ORDER BY id").all();
+    expect(steering.results).toEqual([
+      { id: "rec1", steering_feedback: "" },
+      { id: "rec2", steering_feedback: "private" },
+    ]);
+  });
+
+  it("deletes the user's rate-limit rows and nobody else's", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedUser(db, "u1", "u1@example.com");
+    for (const { scope } of Object.values(RATE_LIMITS)) {
+      for (const key of ["u1", "u2"]) {
+        await db
+          .prepare("INSERT INTO rate_limit_log (scope, key, at) VALUES (?, ?, ?)")
+          .bind(scope, key, NOW)
+          .run();
+      }
+    }
+
+    await deleteAccount(db, "u1");
+
+    const { results } = await db.prepare("SELECT DISTINCT key FROM rate_limit_log").all();
+    expect(results).toEqual([{ key: "u2" }]);
+  });
+});
+
 describe("deleteAccount — groups the user leaves behind", () => {
   it("leaves a group intact when its last member deletes their account", async () => {
     // Deliberately NOT cascaded. "Empty" is defined by group_members, but a
@@ -331,6 +409,125 @@ describe("deleteAccount — scrubbing the deleted name from persisted rounds", (
     expect(doc.tasteMap.members[1].summary).toBe(`Bob wants warmth, unlike ${DELETED_USER_LABEL}.`);
     expect(doc.tasteMap.overlap.summary).toBe(`${DELETED_USER_LABEL} and Bob both like a heist.`);
     expect(doc.recommendations[0].explanation).toBe(`A grief-shaped hole, aimed at ${DELETED_USER_LABEL}.`);
+  });
+
+  it("scrubs every other string the model wrote, wherever in the round it sits", async () => {
+    const db = createFakeD1(loadMigration());
+    const response = round();
+    response.tasteMap.overlap.tensionPoints = ["Alice rules out horror while Bob rules out war."];
+    response.tasteMap.overlap.sharedVibes = ["Alice-friendly"];
+    response.tasteMap.members[1].primaryVibes = ["Cozier than Alice"];
+    response.tasteMap.members[1].genreAffinities = ["Whatever Alice skips"];
+    await seedTwoMemberRound(db, "Alice", response);
+
+    await deleteAccount(db, "u1");
+
+    const doc = await storedRound(db);
+    expect(JSON.stringify(doc)).not.toContain("Alice");
+    expect(doc.tasteMap.overlap.tensionPoints).toEqual([
+      `${DELETED_USER_LABEL} rules out horror while Bob rules out war.`,
+    ]);
+  });
+
+  it("removes the deleted user's id from the round without disturbing the survivor's", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedTwoMemberRound(db, "Alice", round());
+
+    await deleteAccount(db, "u1");
+
+    const doc = await storedRound(db);
+    expect(doc.tasteMap.members[0].userId).toMatch(/^deleted-[0-9a-f]{8}$/);
+    expect(doc.tasteMap.members[1].userId).toBe("u2");
+  });
+
+  it("scrubs the name the round was written with as well as the current one", async () => {
+    // Google refreshes users.name on every sign-in; stored prose does not follow.
+    const db = createFakeD1(loadMigration());
+    await seedTwoMemberRound(db, "Alicia", round());
+
+    await deleteAccount(db, "u1");
+
+    const doc = await storedRound(db);
+    expect(JSON.stringify(doc)).not.toContain("Alice");
+    expect(doc.conversational).toBe(`Tonight leans toward ${DELETED_USER_LABEL} and Bob.`);
+  });
+
+  describe("a multi-word name", () => {
+    it("is scrubbed in full, and by first name where the prose shortens it", async () => {
+      const db = createFakeD1(loadMigration());
+      await seedTwoMemberRound(
+        db,
+        "Alice Calloway",
+        round({
+          memberNames: ["Alice Calloway", "Bob"],
+          conversational: "Alice Calloway gets the heist. Alice, this one is yours.",
+        })
+      );
+
+      await deleteAccount(db, "u1");
+
+      const doc = await storedRound(db);
+      expect(doc.conversational).toBe(
+        `${DELETED_USER_LABEL} gets the heist. ${DELETED_USER_LABEL}, this one is yours.`
+      );
+    });
+
+    it("matches the first name's own capitalisation, so an ordinary word survives", async () => {
+      const db = createFakeD1(loadMigration());
+      await seedTwoMemberRound(
+        db,
+        "Will Byers",
+        round({ memberNames: ["Will Byers", "Bob"], conversational: "Will picked it, and it will land." })
+      );
+
+      await deleteAccount(db, "u1");
+
+      expect((await storedRound(db)).conversational).toBe(
+        `${DELETED_USER_LABEL} picked it, and it will land.`
+      );
+    });
+
+    it("leaves the first name alone when a surviving member shares it", async () => {
+      const db = createFakeD1(loadMigration());
+      const lines: string[] = [];
+      await seedTwoMemberRound(
+        db,
+        "Alice Calloway",
+        round({
+          memberNames: ["Alice Calloway", "Alice Jones"],
+          conversational: "Alice Calloway gets the heist. Alice gets the romance.",
+        }),
+        "Alice Jones"
+      );
+
+      await deleteAccount(db, "u1", (line) => lines.push(line));
+
+      const doc = await storedRound(db);
+      expect(doc.conversational).toBe(
+        `${DELETED_USER_LABEL} gets the heist. Alice gets the romance.`
+      );
+      expect(doc.tasteMap.members[1].name).toBe("Alice Jones");
+      expect(lines.map((line) => JSON.parse(line))).toContainEqual({
+        event: "scrub_name_shared_with_member",
+        recommendationId: "rec1",
+      });
+    });
+  });
+
+  it("decides who survives from the session's members, not from the stored entries", async () => {
+    // An entry whose userId matches nobody must not pass for a surviving
+    // namesake: that would leave the whole round unscrubbed.
+    const db = createFakeD1(loadMigration());
+    const lines: string[] = [];
+    const response = round();
+    response.tasteMap.members[0].userId = "alice";
+    response.tasteMap.members[1].userId = "bob";
+    await seedTwoMemberRound(db, "Alice", response);
+
+    await deleteAccount(db, "u1", (line) => lines.push(line));
+
+    expect(JSON.stringify(await storedRound(db))).not.toContain("Alice");
+    expect(lines).toEqual([]);
   });
 
   it("does not replace a name that appears as a substring of another word", async () => {

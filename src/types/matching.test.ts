@@ -1,7 +1,7 @@
 // ABOUTME: Verifies MATCHING_RESPONSE_SCHEMA is a valid, fully-strict JSON schema.
 // ABOUTME: Walks every object level recursively checking additionalProperties/required invariants.
 import { describe, expect, it } from "vitest";
-import { MATCHING_RESPONSE_SCHEMA } from "./matching";
+import { MATCHING_RESPONSE_SCHEMA, matchingResponseSchema } from "./matching";
 
 type JsonSchema = {
   type?: string;
@@ -47,5 +47,16 @@ describe("MATCHING_RESPONSE_SCHEMA", () => {
     expect(Object.keys(MATCHING_RESPONSE_SCHEMA.properties).sort()).toEqual(
       ["conversational", "recommendations", "tasteMap"].sort()
     );
+  });
+});
+
+describe("matchingResponseSchema", () => {
+  it("stays fully strict and differs from the base schema only in userId", () => {
+    const schema = matchingResponseSchema(["m1", "m2"]);
+    assertStrictObjectSchema(schema as unknown as JsonSchema, "root");
+
+    const relaxed = structuredClone(schema) as unknown as Record<string, any>;
+    delete relaxed.properties.tasteMap.properties.members.items.properties.userId.enum;
+    expect(relaxed).toEqual(MATCHING_RESPONSE_SCHEMA);
   });
 });

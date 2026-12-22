@@ -249,15 +249,16 @@ describe("migrationCheck", () => {
   });
 
   it("summarises per migration file rather than listing every object of a wholly unapplied schema", () => {
-    const unmet = unmetExpectations(migrationExpectations(realMigrations()), { objects: [] });
+    const migrations = realMigrations();
+    const unmet = unmetExpectations(migrationExpectations(migrations), { objects: [] });
 
-    const result = migrationCheck(unmet, 4, "remote");
+    const result = migrationCheck(unmet, migrations.length, "remote");
 
     expect(result.ok).toBe(false);
     expect(result.detail).toContain("0001_initial_schema.sql");
     expect(result.detail).toContain("0004_recommendation_indexes.sql");
     // One line per file, not one per object — 0001 alone declares 17 of them.
-    expect(result.detail.split("\n")).toHaveLength(4);
+    expect(result.detail.split("\n")).toHaveLength(migrations.length);
   });
 
   it("names the local database in the remedy when checking local", () => {
