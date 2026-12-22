@@ -536,6 +536,20 @@ describe("/api/user/profile", () => {
       expect(saved).toBeNull();
     });
 
+    it("spends one slot per accepted save, so the 21st in a row is refused", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+      await seedUser(db, "u1", "Sam");
+
+      const { PUT } = await import("./route");
+      const statuses: number[] = [];
+      for (let i = 0; i < 21; i++) {
+        statuses.push((await PUT(await authedPut("u1", validBody({ vibes: ["Cozy"] })))).status);
+      }
+
+      expect(statuses).toEqual([...Array(20).fill(200), 429]);
+    });
+
     it("does not count another user's saves, or this user's from outside the window", async () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
