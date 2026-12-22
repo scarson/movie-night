@@ -548,6 +548,21 @@ describe("deleteAccount — scrubbing the deleted name from persisted rounds", (
     );
   });
 
+  it("does not replace a name that ends another word", async () => {
+    const db = createFakeD1(loadMigration());
+    await seedTwoMemberRound(
+      db,
+      "Al",
+      round({ conversational: "Al liked The Royal and the Musical." })
+    );
+
+    await deleteAccount(db, "u1");
+
+    expect((await storedRound(db)).conversational).toBe(
+      `${DELETED_USER_LABEL} liked The Royal and the Musical.`
+    );
+  });
+
   it("skips the free-text replacement for a one-character name but still scrubs the structured field", async () => {
     const db = createFakeD1(loadMigration());
     await seedTwoMemberRound(db, "A", round({ conversational: "A wants a comedy. A lot of them." }));
@@ -639,6 +654,28 @@ describe("deleteAccount — scrubbing the deleted name from persisted rounds", (
 
     const doc = await storedRound(db);
     expect(doc.conversational).toBe(`${DELETED_USER_LABEL} wanted something quiet.`);
+  });
+
+  it("reads the punctuation in a name literally", async () => {
+    // An unescaped "(" is a SyntaxError that would refuse the deletion, and an
+    // unescaped "." would take "JAR" for "J.R".
+    const unbalanced = createFakeD1(loadMigration());
+    await seedTwoMemberRound(
+      unbalanced,
+      "Sam (he",
+      round({ conversational: "Sam (he wanted something noir." })
+    );
+    await deleteAccount(unbalanced, "u1");
+    expect((await storedRound(unbalanced)).conversational).toBe(
+      `${DELETED_USER_LABEL} wanted something noir.`
+    );
+
+    const dotted = createFakeD1(loadMigration());
+    await seedTwoMemberRound(dotted, "J.R", round({ conversational: "J.R and JAR agreed." }));
+    await deleteAccount(dotted, "u1");
+    expect((await storedRound(dotted)).conversational).toBe(
+      `${DELETED_USER_LABEL} and JAR agreed.`
+    );
   });
 
   it("scrubs before the batch anonymizes the join key it needs", async () => {

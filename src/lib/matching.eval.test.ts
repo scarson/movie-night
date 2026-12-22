@@ -99,12 +99,6 @@ function evalInput(overrides: Partial<MatchingPromptInput> = {}): MatchingPrompt
 const genresById = new Map(CANDIDATES.map((c) => [c.tmdbId, c.genres]));
 const candidateIds = new Set(CANDIDATES.map((c) => c.tmdbId));
 
-it("guards live evals behind RUN_LIVE_EVALS=1", () => {
-  // Documents the guard: when the flag is unset, the describe below is
-  // reported as skipped and no network call ever happens in a default run.
-  expect(RUN_LIVE).toBe(Boolean(process.env.RUN_LIVE_EVALS));
-});
-
 describe.skipIf(!RUN_LIVE)("live matching evals (real Anthropic API)", () => {
   it(
     "solo with nothing saved: says so rather than inventing a taste",

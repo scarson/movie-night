@@ -447,3 +447,29 @@ describe("Groups page", () => {
     expect(api.calls.some((c) => c.url.endsWith("/leave"))).toBe(false);
   });
 });
+
+describe("Groups page when a reload fails", () => {
+  it("keeps the groups already on screen after a create", async () => {
+    const api = stubApi({
+      groups: [SUNDAY],
+      post: { "/api/groups": { status: 200, body: { group: FILM_CLUB } } },
+    });
+    const answer = api.fetchStub.getMockImplementation()!;
+    let listReads = 0;
+    api.fetchStub.mockImplementation(async (input, init) => {
+      const isListRead = String(input) === "/api/groups" && init?.method === undefined;
+      if (isListRead && ++listReads > 1) {
+        return new Response(JSON.stringify({ error: "Failed to load groups" }), { status: 500 });
+      }
+      return answer(input, init);
+    });
+    renderGroups();
+    await screen.findByText("Sunday Nights");
+
+    fireEvent.change(screen.getByLabelText(/group name/i), { target: { value: "The Film Club" } });
+    fireEvent.click(screen.getByRole("button", { name: /^create group$/i }));
+
+    expect(await screen.findByText(/couldn't load your groups/i)).toBeDefined();
+    expect(screen.getByText("Sunday Nights")).toBeDefined();
+  });
+});

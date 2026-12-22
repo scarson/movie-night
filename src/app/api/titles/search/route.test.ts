@@ -33,13 +33,19 @@ function seedUser(db: D1Database, id: string) {
     .run();
 }
 
-function seedTitle(db: D1Database, tmdbId: number, title: string, popularity = 50) {
+function seedTitle(
+  db: D1Database,
+  tmdbId: number,
+  title: string,
+  popularity = 50,
+  contentType: "movie" | "tv" = "movie"
+) {
   return db
     .prepare(
       `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, poster_path, popularity, created_at)
-       VALUES (?, 'movie', ?, 2020, '["Drama"]', 'Synopsis.', '/p.jpg', ?, '2026-01-01T00:00:00.000Z')`
+       VALUES (?, ?, ?, 2020, '["Drama"]', 'Synopsis.', '/p.jpg', ?, '2026-01-01T00:00:00.000Z')`
     )
-    .bind(tmdbId, title, popularity)
+    .bind(tmdbId, contentType, title, popularity)
     .run();
 }
 
@@ -518,5 +524,32 @@ describe("GET /api/titles/search?popular=1 (quick picks)", () => {
     vi.stubGlobal("fetch", vi.fn());
 
     expect(await (await lookup("popular=1")).json()).toEqual({ results: [] });
+  });
+});
+
+describe("GET /api/titles/search with TV rows in the catalog", () => {
+  // titles is keyed by (tmdb_id, content_type), so one id can name a film and a
+  // show. The pickers hand back bare tmdb ids that everything downstream reads
+  // as films.
+  async function seedCatalog() {
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1");
+    await seedTitle(db, 1, "Fargo", 10);
+    await seedTitle(db, 1, "Fargo: Show With The Film's Id", 98, "tv");
+    await seedTitle(db, 2, "Fargo: Show", 99, "tv");
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it.each(["q=fargo", "ids=1,2", "popular=1"])("returns only the film for ?%s", async (queryString) => {
+    await seedCatalog();
+    stubTmdbSearch([]);
+
+    const body = await (await lookup(queryString)).json<{ results: Array<{ title: string }> }>();
+
+    expect(body.results.map((r) => r.title)).toEqual(["Fargo"]);
   });
 });

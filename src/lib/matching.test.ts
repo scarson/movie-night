@@ -28,15 +28,16 @@ function seedTitle(
   db: D1Database,
   tmdbId: number,
   title: string,
-  opts: { genres?: string[]; popularity?: number; year?: number; synopsis?: string } = {}
+  opts: { genres?: string[]; popularity?: number; year?: number; synopsis?: string; contentType?: "movie" | "tv" } = {}
 ) {
   return db
     .prepare(
       `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, popularity, created_at)
-       VALUES (?, 'movie', ?, ?, ?, ?, ?, ?)`
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .bind(
       tmdbId,
+      opts.contentType ?? "movie",
       title,
       opts.year ?? 2020,
       JSON.stringify(opts.genres ?? ["Drama"]),
@@ -283,6 +284,60 @@ describe("selectCandidates", () => {
     // Cap keeps the MOST popular 200 (popularity = 1000 - id, so ids 1..200 survive).
     expect(result[0].tmdbId).toBe(1);
     expect(result[199].tmdbId).toBe(200);
+  });
+
+  it("counts the titles members reference towards the 200", async () => {
+    const db = createFakeD1(loadMigration());
+    const rows: string[] = [];
+    for (let i = 1; i <= 260; i++) {
+      rows.push(
+        `(${i}, 'movie', 'Bulk ${i}', 2020, '["Drama"]', 'Synopsis.', ${1000 - i}, '2026-01-01T00:00:00.000Z')`
+      );
+    }
+    await db.exec(
+      `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, popularity, created_at) VALUES ${rows.join(",")}`
+    );
+
+    const profiles = [{ comfortTitles: [255, 256], watchlist: [257], dealbreakers: [] }];
+    const result = await selectCandidates(db, profiles, false, new Set());
+
+    expect(result).toHaveLength(200);
+    // The three displace the least popular of the pool, not each other.
+    expect(result.slice(196).map((t) => t.tmdbId)).toEqual([197, 255, 256, 257]);
+  });
+
+  it("never offers a TV row from the popularity pool, even one sharing a film's id", async () => {
+    // titles is keyed by (tmdb_id, content_type), so one id can name a film and a show.
+    const db = createFakeD1(loadMigration());
+    await seedTitle(db, 1, "Film", { popularity: 10 });
+    await seedTitle(db, 1, "Show With The Film's Id", { popularity: 98, contentType: "tv" });
+    await seedTitle(db, 2, "Show", { popularity: 99, contentType: "tv" });
+
+    const result = await selectCandidates(db, [emptyProfile()], false, new Set());
+
+    expect(result.map((t) => t.title)).toEqual(["Film"]);
+  });
+
+  it("never offers a TV row for an id a profile references", async () => {
+    const db = createFakeD1(loadMigration());
+    // Enough popular films to push the referenced ids out of the pool.
+    const rows: string[] = [];
+    for (let i = 1; i <= 250; i++) {
+      rows.push(
+        `(${1000 + i}, 'movie', 'Popular ${i}', 2020, '["Drama"]', 'Synopsis.', ${500 - i}, '2026-01-01T00:00:00.000Z')`
+      );
+    }
+    await db.exec(
+      `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, popularity, created_at) VALUES ${rows.join(",")}`
+    );
+    await seedTitle(db, 7, "Film", { popularity: 0.1 });
+    await seedTitle(db, 7, "Show With The Film's Id", { popularity: 0.1, contentType: "tv" });
+    await seedTitle(db, 8, "Show", { popularity: 0.1, contentType: "tv" });
+
+    const profiles = [{ comfortTitles: [7], watchlist: [8], dealbreakers: [] }];
+    const result = await selectCandidates(db, profiles, false, new Set());
+
+    expect(result.map((t) => t.title).filter((title) => !title.startsWith("Popular"))).toEqual(["Film"]);
   });
 
   it("excludes removed ids from the candidate pool", async () => {
@@ -744,6 +799,7 @@ describe("buildMatchingPrompt", () => {
       expect(weightLine).not.toContain("Ben");
       expect(weightLine).not.toContain("Cleo");
       expect(weightLine).toContain("apply silently");
+      expect(weightLine).toContain("Never surface this weighting in any output");
       expect(user.toLowerCase()).not.toContain("rough day");
     });
   });
@@ -1263,6 +1319,18 @@ describe("runMatching", () => {
 
     await expect(
       runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log })
+    ).rejects.toMatchObject({ kind: "malformed" });
+    expect(created).toHaveLength(2);
+  });
+
+  it.each(["max_tokens", "refusal"])("never uses the answer in a turn that stopped on %s, however complete it looks", async (stopReason) => {
+    const complete = modelReply(validResponse([1, 2, 3]));
+    const { factory, created } = fakeClientFactory([
+      (params) => ({ ...complete(params), stop_reason: stopReason }) as Message,
+    ]);
+
+    await expect(
+      runMatching({ env: ENV, input: promptInput(), context: CONTEXT, clientFactory: factory, log: vi.fn() })
     ).rejects.toMatchObject({ kind: "malformed" });
     expect(created).toHaveLength(2);
   });

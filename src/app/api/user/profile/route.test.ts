@@ -623,6 +623,20 @@ describe("/api/user/profile", () => {
       expect(saved).toBeNull();
     });
 
+    it("spends one slot per accepted save, so the 21st in a row is refused", async () => {
+      const db = createFakeD1(loadMigration());
+      vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+      await seedUser(db, "u1", "Sam");
+
+      const { PUT } = await import("./route");
+      const statuses: number[] = [];
+      for (let i = 0; i < 21; i++) {
+        statuses.push((await PUT(await authedPut("u1", validBody({ vibes: ["Cozy"] })))).status);
+      }
+
+      expect(statuses).toEqual([...Array(20).fill(200), 429]);
+    });
+
     it("does not count another user's saves, or this user's from outside the window", async () => {
       const db = createFakeD1(loadMigration());
       vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
@@ -650,6 +664,34 @@ describe("/api/user/profile", () => {
         .first<{ count: number }>();
       expect(row?.count).toBe(0);
     });
+  });
+
+  it("PUT fetches a film whose id the catalog holds only as a TV row", async () => {
+    // titles is keyed by (tmdb_id, content_type), so the show is not the film.
+    const db = createFakeD1(loadMigration());
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: fakeEnv(db), ctx: {} } as never);
+    await seedUser(db, "u1", "Sam");
+    await db
+      .prepare(
+        `INSERT INTO titles (tmdb_id, content_type, title, year, genres, synopsis, popularity, created_at)
+         VALUES (42, 'tv', 'Show With The Film''s Id', 2020, '["Drama"]', 'Synopsis.', 50, '2026-01-01T00:00:00.000Z')`
+      )
+      .run();
+    const fetchStub = vi.fn(async () => new Response(JSON.stringify(tmdbDetail(42, "Film")), { status: 200 }));
+    vi.stubGlobal("fetch", fetchStub);
+
+    const { PUT } = await import("./route");
+    const response = await PUT(await authedPut("u1", validBody({ comfortTitles: [42] })));
+
+    expect(response.status).toBe(200);
+    expect(fetchStub).toHaveBeenCalledTimes(1);
+    const { results } = await db
+      .prepare("SELECT content_type, title FROM titles WHERE tmdb_id = 42 ORDER BY content_type")
+      .all();
+    expect(results).toEqual([
+      { content_type: "movie", title: "Film" },
+      { content_type: "tv", title: "Show With The Film's Id" },
+    ]);
   });
 
   it("PUT leaves the response untouched when nothing needed enriching", async () => {
