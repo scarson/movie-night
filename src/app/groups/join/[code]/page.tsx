@@ -101,8 +101,9 @@ export default function JoinPage({
           ) : loading ? null : user ? (
             <>
               <p className="mt-lg max-w-[42ch] text-base text-ash">
-                Joining adds you to the group and shares your taste profile with
-                its other members. You can leave any time.
+                Joining adds you to the group, and its matches will read your
+                taste profile. The others see what the AI writes about your
+                taste, not your lists. You can leave any time.
               </p>
               <button
                 type="button"

@@ -43,7 +43,8 @@ describe("PrivacyPage", () => {
 
   it("admits what reaches TMDB: search words, and the browser that loads its posters", () => {
     render(<PrivacyPage />);
-    expect(item("TMDB")).toMatch(/words you typed/i);
+    expect(item("TMDB")).toMatch(/words you typed are usually sent/i);
+    expect(item("TMDB")).not.toMatch(/something we don't have/i);
     expect(item("TMDB")).toMatch(/IP address/);
     expect(document.body.textContent).not.toMatch(/no user data/i);
   });
@@ -59,7 +60,8 @@ describe("PrivacyPage", () => {
     render(<PrivacyPage />);
     const section = screen.getByRole("heading", { name: /deleting your account/i }).closest("section")!;
     expect(section.textContent).not.toMatch(/all of your personal data/i);
-    expect(section.textContent).toMatch(/evenings you ran on your own/i);
+    expect(section.textContent).toMatch(/evenings you ran with .Just me tonight./i);
+    expect(section.textContent).toMatch(/even if you were the only one in it/i);
     expect(section.textContent).toMatch(/feedback typed on the picks is erased from all of them/i);
   });
 

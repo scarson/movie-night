@@ -309,6 +309,8 @@ describe("profile settings", () => {
     // because cascading them would destroy history other people can still read.
     expect(explanation).toMatch(/removes you from your groups/i);
     expect(explanation).not.toMatch(/your profile, your groups/i);
+    // Theirs goes too, so the person deleting should know before they do it.
+    expect(explanation).toMatch(/feedback typed on the picks .* whoever typed it/i);
   });
 
   it("gives the confirmation field the same thumb-sized target as every other input", async () => {

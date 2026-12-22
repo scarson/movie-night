@@ -81,8 +81,8 @@ export default function PrivacyPage() {
           <li>
             <strong className="font-semibold">TMDB</strong>{" — "}The Movie
             Database supplies the titles and posters. When you search for
-            something we don&apos;t have, the words you typed are sent to it,
-            without saying who typed them. Posters load straight from its
+            a title, the words you typed are usually sent to it, without saying
+            who typed them. Posters load straight from its
             servers, so it can see your IP address, your browser details, and
             which posters you were shown.
           </li>
@@ -107,8 +107,9 @@ export default function PrivacyPage() {
         <p className="mt-md text-base/relaxed text-cream">
           Deleting your account removes your Google details, your taste
           profile, your sign-ins, your place in your groups, and any evenings
-          you ran on your own. Evenings you shared with a group stay in that
-          group&apos;s history without you in it: your name is replaced with
+          you ran with &ldquo;Just me tonight&rdquo;. Evenings you ran with a
+          group stay in that group&apos;s history without you in it, even if
+          you were the only one in it: your name is replaced with
           &ldquo;[deleted user]&rdquo;, and whatever was typed about the mood is
           erased from the ones you started. Feedback typed on the picks is erased
           from all of them, whoever typed it. What the AI wrote about those
