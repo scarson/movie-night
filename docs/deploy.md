@@ -103,7 +103,8 @@ npx wrangler d1 execute movie-night-db --remote --file=migrations/0004_recommend
 ```
 
 `0004` is index-only and every statement is `IF [NOT] EXISTS`, so re-applying it
-is a no-op. Its two `DROP INDEX`es are irreversible; to roll them back:
+is a no-op until `0005` has been applied. After that it drops the index `0005`
+creates, so apply `0005` again. Its two `DROP INDEX`es are irreversible; to roll them back:
 
 ```sql
 CREATE INDEX idx_recommendations_session ON recommendations(session_id);

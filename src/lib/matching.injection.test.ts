@@ -323,6 +323,17 @@ function totalLength(prompt: { system: string; user: string }): number {
   return prompt.system.length + prompt.user.length;
 }
 
+/** Every line only the builder writes into the refinement part of the system prompt. */
+const REFINEMENT_MARKERS = [
+  /^REFINEMENT ROUND:$/,
+  /^- The previous round recommended, best match first: /,
+  /^- Rounds before that also showed: /,
+  /^- KEEP these movies /,
+  /^- Do NOT recommend any of these movies /,
+  /^- For the remaining slots, /,
+  /^Their feedback on the previous recommendations /,
+];
+
 /**
  * Every structural property the prompt must keep no matter what a payload says. Line counts are
  * compared against a prompt of the same shape built from a benign value, so the assertion
@@ -353,6 +364,10 @@ function expectStructureIntact(
   expect(linesMatching(injected.user, /^Tonight's mood: /)).toHaveLength(1);
   expect(injected.user.split("\n").filter((line) => line === CANDIDATES_HEADER)).toHaveLength(1);
   expect(linesMatching(injected.system, /^CRITICAL RULES:$/)).toHaveLength(1);
+  // What each list of films means is carried only by the words that open its line.
+  for (const marker of REFINEMENT_MARKERS) {
+    expect(linesMatching(injected.system, marker)).toHaveLength(linesMatching(benign.system, marker).length);
+  }
 
   const lines = candidateLines(injected.user);
   expect(lines).toHaveLength(input.candidates.length);
