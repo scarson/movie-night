@@ -1,8 +1,8 @@
-// ABOUTME: Tests for saveProfile — how a partially-enriched save is phrased back
-// ABOUTME: to the user, and how a refused save still comes through as an error.
+// ABOUTME: Tests for the flows' shared data access — how a profile save is phrased back, a profile
+// ABOUTME: that only half loads, and what session creation sends and reports.
 
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { saveProfile } from "@/lib/session-flow";
+import { fetchProfileDraft, saveProfile, startSession } from "@/lib/session-flow";
 import type { ProfileDraft } from "@/components/profile-editor";
 import type { TitleRef } from "@/components/title-search";
 
@@ -86,5 +86,60 @@ describe("saveProfile", () => {
     stubPut({ error: "Failed to save profile" }, 500);
     const result = await saveProfile(draftOf([title(1, "Arrival")]));
     expect(result).toEqual({ error: "Failed to save profile", notice: null });
+  });
+});
+
+describe("fetchProfileDraft", () => {
+  it("fails the whole load when the saved titles cannot be resolved", async () => {
+    // A draft with empty lists would open an editor whose next save erases them.
+    const requested: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        requested.push(url);
+        return url === "/api/user/profile"
+          ? new Response(
+              JSON.stringify({
+                profile: { comfortTitles: [1], watchlist: [2], vibes: [], dealbreakers: [], streamingServices: [] },
+              })
+            )
+          : new Response(JSON.stringify({ error: "Lookup failed" }), { status: 500 });
+      })
+    );
+
+    expect(await fetchProfileDraft()).toBeNull();
+    expect(requested).toEqual(["/api/user/profile", "/api/titles/search?ids=1,2"]);
+  });
+});
+
+describe("startSession", () => {
+  const EVENING = {
+    groupId: "g1",
+    moodVibes: [],
+    moodText: "",
+    discoverNew: false,
+    isQuickMatch: false,
+    roughDay: false,
+  };
+
+  it("sends only the member flags that are switched on", async () => {
+    const fetchStub = vi.fn(
+      async (_url: string, _init: RequestInit) => new Response(JSON.stringify({ sessionId: "s1" }))
+    );
+    vi.stubGlobal("fetch", fetchStub);
+
+    await startSession({ ...EVENING, memberFlags: { u2: false, u3: true } });
+
+    const body = JSON.parse(String(fetchStub.mock.calls[0][1].body));
+    expect(body.memberFlags).toEqual({ u3: { roughDay: true } });
+  });
+
+  it("reports a 200 that carries no session id as a failure", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
+
+    const result = await startSession({ ...EVENING, memberFlags: {} });
+
+    expect(result.sessionId).toBeNull();
+    expect(result.error).toBe("Something went wrong. Check your connection and try again.");
   });
 });
