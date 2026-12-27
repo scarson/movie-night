@@ -4115,3 +4115,8 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
 - **Two leftovers from the accessibility check.** "Sign in" in the header was 42.8 px wide against the design's 44, and
   no tool could judge text over the starfield's gradient. A test now computes that contrast at the brightest point:
   ash is the lowest, at 5.03:1.
+- **Static pages come from a cache now.** The large two-browser run found that overlapping requests for one page could
+  carry each other's query string, on pages that were there before this work too (`/quick?group=`). With no cache
+  configured, Next rendered each static page on every request and shared overlapping renders. The pages are now served
+  as built. Gotcha: `opennextjs-cloudflare build` does not fill that cache, so `npm run build:worker` does both, and
+  `npm run smoke` checks it.

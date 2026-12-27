@@ -6,6 +6,7 @@ import {
   extractHashedAssetPath,
   landingCheck,
   securityHeadersCheck,
+  storedPageCheck,
   unauthenticatedApiCheck,
 } from "./smoke-lib";
 import nextConfig from "../next.config";
@@ -27,6 +28,18 @@ describe("securityHeadersCheck", () => {
       expect(result.ok).toBe(false);
       expect(result.detail).toContain(key);
     }
+  });
+});
+
+describe("storedPageCheck", () => {
+  it("passes when the page came from the cache the build filled", () => {
+    expect(storedPageCheck("HIT", "/").ok).toBe(true);
+  });
+
+  it.each(["MISS", null])("fails on %o, and says how to fill the cache", (header) => {
+    const result = storedPageCheck(header, "/");
+    expect(result.ok).toBe(false);
+    expect(result.remedy).toContain("npm run build:worker");
   });
 });
 

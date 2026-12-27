@@ -281,8 +281,14 @@ so the config is what registers the trigger. Confirm it landed afterwards — se
 ## 8. Deploy
 
 ```bash
-npm run deploy    # opennextjs-cloudflare build && wrangler deploy
+npm run deploy    # npm run build:worker && wrangler deploy
 ```
+
+`build:worker` builds with OpenNext and then copies the prerendered pages into the
+assets, where the app serves them from. Do not replace it with
+`opennextjs-cloudflare build` alone: the pages would still work, but overlapping
+requests could receive each other's query string (PLAT-7 in
+`docs/pitfalls/implementation-pitfalls.md`, on static pages without a page cache).
 
 CI (`.github/workflows/ci.yml`) runs type-check, lint, test, and build on pushes
 to `dev` and `main`; deployment is manual via this command.
@@ -413,18 +419,20 @@ npm run smoke                              # defaults to https://movienight.scar
 npm run smoke -- http://127.0.0.1:8787     # or any other origin
 ```
 
-It checks four things and exits non-zero on any failure:
+It checks five things and exits non-zero on any failure:
 
 1. **`GET /` returns 200 and HTML.** A 500 here means watch `npx wrangler tail`
    and reload.
 2. **`GET /` carries the four security headers `next.config.ts` sets.** Missing
    ones mean `worker.ts` has stopped handing requests to OpenNext's generated
    worker, whose routing step is what adds them.
-3. **`GET /api/auth/me` with no cookie returns `401 {"error":"Unauthorized"}`.**
+3. **`GET /` came from the page cache.** If not, the Worker was built without
+   `npm run build:worker`. Rebuild and deploy again.
+4. **`GET /api/auth/me` with no cookie returns `401 {"error":"Unauthorized"}`.**
    A 200 means the gate is open — do not share the URL. A 500 is what a schema
    behind the code looks like from outside, because `authenticateRequest` runs
    ahead of each route's own error handling; run the preflight.
-4. **A content-hashed `/_next/static/*` asset, discovered from the HTML the site
+5. **A content-hashed `/_next/static/*` asset, discovered from the HTML the site
    just served, carries `Cache-Control: … immutable`.** Record the value it
    prints. `public/_headers` sets this, and the `max-age=0, must-revalidate` it
    corrects has only ever been observed under `wrangler dev` — if production was

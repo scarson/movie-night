@@ -26,7 +26,7 @@ This document serves three audiences. Start here, then go directly to the sectio
 
 | § | Section | You're working on... | Entries | Checklist |
 |---|---------|---------------------|---------|-----------|
-| 1 | [Cloudflare Workers & D1](#section-1-cloudflare-workers--d1) | D1 queries, Workers runtime constraints, bindings | PLAT-1 to PLAT-6 | §1.C |
+| 1 | [Cloudflare Workers & D1](#section-1-cloudflare-workers--d1) | D1 queries, Workers runtime constraints, bindings | PLAT-1 to PLAT-7 | §1.C |
 | 2 | [Presentation & CSS](#section-2-presentation--css) | Tailwind utilities, state styling, touch targets, motion | UI-1, UI-2 | §2.C |
 | 3 | [The Prompt as a Data Structure](#section-3-the-prompt-as-a-data-structure) | `buildMatchingPrompt`, prompt invariants, member predicates | PROMPT-1 to PROMPT-4 | §3.C |
 | — | [Orchestration](#orchestration) | Parallel subagent dispatch and output persistence | ORCH-1 | §Orchestration.C |
@@ -145,6 +145,16 @@ return meta.changes === 1;
 
 ---
 
+### PLAT-7: Without a page cache, overlapping requests share one render of a static page
+
+**The Flaw:** `open-next.config.ts` names no incremental cache, or the cache is configured and never filled, because the build ran without `opennextjs-cloudflare populateCache`. Both fail silently: every page still works.
+
+**Why It Matters:** Next then renders "static" pages on every request, and requests for one path that overlap share the first one's render, its query string included. Locally 435 of 480 overlapping replies carried another visitor's query (found 2026-12-27). `/quick?group=` and `/ritual?group=` put a group id there.
+
+**The Fix:** `staticAssetsIncrementalCache`, filled by `npm run build:worker`, which `preview` and `deploy` both use. `npm run smoke` checks that `/` answers `x-nextjs-cache: HIT`. The cache is read-only, so a page that needs `revalidate` needs a different one.
+
+---
+
 ### Review Checklist
 
 - [ ] **PLAT-1** — Every dynamically-built `IN (...)` / multi-bind query whose parameter count grows with a collection is chunked below 100 bound params (via `chunk` + `D1_IN_CHUNK_SIZE`), and the collection is not assumed small.
@@ -153,6 +163,7 @@ return meta.changes === 1;
 - [ ] **PLAT-4** — Every limit or "only if" rule is one conditional statement whose `meta.changes` is checked, and it has a test that fires many calls at once.
 - [ ] **PLAT-5** — No LIKE pattern is built from user text.
 - [ ] **PLAT-6** — Every wrangler D1 call names `--local` or `--remote`.
+- [ ] **PLAT-7** — The Worker is built with `npm run build:worker`, and every static page answers `x-nextjs-cache: HIT`.
 
 ---
 
@@ -308,6 +319,7 @@ TODO — add entries as this document evolves.
 | PLAT-4 | A count and an insert in two statements is not a limit | HIGH | VALIDATED | Section 1 |
 | PLAT-5 | D1 rejects LIKE patterns longer than 50 bytes | HIGH | VALIDATED | Section 1 |
 | PLAT-6 | `wrangler d1 execute` without a target runs locally and exits 0 | HIGH | VALIDATED | Section 1 |
+| PLAT-7 | Without a page cache, overlapping requests share one render of a static page | HIGH | VALIDATED | Section 1 |
 | PROMPT-4 | The model cannot return an id it was never given | CRITICAL | VALIDATED | Section 3 |
 
 Severity levels: `CRITICAL` (production data loss / security), `HIGH` (correctness bug under predictable conditions), `MEDIUM` (correctness bug under edge cases), `LOW` (cleanliness / clarity).

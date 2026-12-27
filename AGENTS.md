@@ -212,8 +212,9 @@ npm test                # Run tests (vitest run)
 npm run test:watch      # Watch mode tests
 npm run lint            # ESLint (eslint .)
 npx tsc --noEmit        # Type-check (excludes worker.ts — see tsconfig)
-npm run preview         # OpenNext build + wrangler dev (local CF preview)
-npm run deploy          # OpenNext build + wrangler deploy
+npm run build:worker    # OpenNext build + fills the page cache (needed: PLAT-7, static pages without a cache)
+npm run preview         # build:worker + wrangler dev (local CF preview)
+npm run deploy          # build:worker + wrangler deploy
 npm run migrate:local   # Apply every migrations/*.sql, in order, to a fresh local D1
 npm run seed:local      # Seed titles catalog from TMDB into local D1 (tsx scripts/seed.ts --local)
 ```
