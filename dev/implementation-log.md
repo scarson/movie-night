@@ -4075,3 +4075,9 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
 - **Preflight checks the rate limit bindings and both schedules.** It also runs the installed wrangler with Node,
   because Windows cannot spawn `npx`. `docs/security/abuse-surface.md` has the worst-case cost of guest traffic:
   database writes are bounded by the hourly allowance, and request charges are not bounded in total.
+- **The guest picker** (`src/lib/film-picker.ts`). A placeholder: hand-written rules over Wikidata facts, and nobody
+  has judged its picks. Drawing evenly from the ten best films let the film and the gap line prove one of the other
+  person's answers in 40% of evenings, so every film the vetoes allow now keeps some chance. The three films can
+  still make an answer very likely. `dev/research/2026-12-27-guest-picker.md` has the measurements, and why the only
+  safe "how far apart" number has two values. `src/lib/guest-films.ts` is server only, and a test walks the client
+  imports to prove it.

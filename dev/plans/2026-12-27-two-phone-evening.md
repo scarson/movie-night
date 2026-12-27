@@ -88,8 +88,11 @@ one line on where the two tastes differ most. A person who knows their own answe
 the other's from that line. `src/lib/taste-gap.test.ts` checks this over every pair of answers: for each
 question, at least two different answers stay possible. The veto is never mentioned at all.
 
-The film is chosen from both sets of answers, so it always hints at them, as any joint choice does. The picker
-adds server-side randomness between near-equal films, so the answers cannot be computed from it.
+The film is chosen from both sets of answers, so it always hints at them, as any joint choice does. Every film the
+vetoes allow keeps some chance, so the screen never proves an answer about length, mood or familiarity. It can
+still make one very likely: someone with the source code who works out the exact odds could be over 95% sure of
+one answer in about half of evenings, and the three films settle the other person's veto as "none" in about 1%.
+`dev/research/2026-12-27-guest-picker.md` has the picker's rules, these measurements and what would lower them.
 
 ## Limits
 
