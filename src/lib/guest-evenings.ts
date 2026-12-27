@@ -272,7 +272,7 @@ export async function leaveEvening(db: D1Database, key: string): Promise<void> {
     db
       .prepare(
         `UPDATE guest_seats SET answers = NULL
-         WHERE evening_id = (SELECT e.id FROM guest_evenings e JOIN guest_seats s ON s.evening_id = e.id
+         WHERE answers IS NOT NULL AND evening_id = (SELECT e.id FROM guest_evenings e JOIN guest_seats s ON s.evening_id = e.id
                              WHERE s.key_hash = ? AND e.ended_at IS NOT NULL)`
       )
       .bind(keyHash),
@@ -284,17 +284,20 @@ export async function leaveEvening(db: D1Database, key: string): Promise<void> {
  * there is no film to keep, the account is gone, or someone else kept this seat.
  */
 export async function keepEvening(db: D1Database, key: string, userId: string): Promise<boolean> {
-  const { meta } = await db
-    .prepare(
-      `UPDATE guest_seats SET user_id = ?
-       WHERE key_hash = ? AND (user_id IS NULL OR user_id = ?)
-         AND EXISTS (SELECT 1 FROM users WHERE id = ?)
-         AND EXISTS (SELECT 1 FROM guest_evenings e
-                     WHERE e.id = guest_seats.evening_id AND e.result IS NOT NULL AND e.expires_at > ?)`
-    )
-    .bind(userId, await sha256(key), userId, userId, iso(Date.now()))
-    .run();
-  return meta.changes === 1;
+  const keyHash = await sha256(key);
+  const [, mine] = await db.batch([
+    db
+      .prepare(
+        `UPDATE guest_seats SET user_id = ?
+         WHERE key_hash = ? AND user_id IS NULL
+           AND EXISTS (SELECT 1 FROM users WHERE id = ?)
+           AND EXISTS (SELECT 1 FROM guest_evenings e
+                       WHERE e.id = guest_seats.evening_id AND e.result IS NOT NULL AND e.expires_at > ?)`
+      )
+      .bind(userId, keyHash, userId, iso(Date.now())),
+    db.prepare("SELECT 1 FROM guest_seats WHERE key_hash = ? AND user_id = ?").bind(keyHash, userId),
+  ]);
+  return mine.results.length === 1;
 }
 
 /** The evenings an account has kept, newest first. */

@@ -435,3 +435,43 @@ describe("keeping", () => {
     expect(await keepEvening(db, "guest", "u1")).toBe(false);
   });
 });
+
+describe("repeating a request", () => {
+  /** Rows changed while `body` runs. The hourly allowance bounds writes only if repeats are free. */
+  async function rowsWritten(body: () => Promise<unknown>): Promise<number> {
+    const total = () => db.prepare("SELECT total_changes() AS n").first<number>("n");
+    const before = (await total())!;
+    await body();
+    return (await total())! - before;
+  }
+
+  it.each([
+    ["leaving", () => leaveEvening(db, "host")],
+    ["starting", () => start("host")],
+    ["starting from a waiting evening", () => start("fresh", "host")],
+    ["asking", () => viewEvening(db, "host")],
+  ])("writes nothing the second time: %s", async (_label, call) => {
+    await start("host");
+    await call();
+    expect(await rowsWritten(call)).toBe(0);
+  });
+
+  it("writes nothing the second time: leaving a pair, joining, answering, keeping", async () => {
+    await addUser("u1");
+    const code = await pair();
+    expect(await rowsWritten(() => join(code, "guest"))).toBe(0);
+    await submitAnswers(db, "host", HOST, pick);
+    expect(await rowsWritten(() => submitAnswers(db, "host", GUEST, pick))).toBe(0);
+    await submitAnswers(db, "guest", GUEST, pick);
+    expect(await rowsWritten(() => submitAnswers(db, "guest", GUEST, pick))).toBe(0);
+    await keepEvening(db, "guest", "u1");
+    expect(await rowsWritten(() => keepEvening(db, "guest", "u1"))).toBe(0);
+
+    await start("h2");
+    const second = await codeOf("h2");
+    await join(second, "g2");
+    await submitAnswers(db, "h2", HOST, pick);
+    await leaveEvening(db, "g2");
+    expect(await rowsWritten(() => leaveEvening(db, "g2"))).toBe(0);
+  });
+});

@@ -4059,5 +4059,8 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   `runScheduled` used to run the TMDB refresh whatever schedule fired, so the hourly schedule needed its own
   branch. Gotcha: adding a file that imports `node:fs` early in the program order changed which `Headers` type
   won, and two untyped header pairs in `scripts/smoke-lib.test.ts` stopped compiling.
+- **Repeats are free.** Leaving or keeping twice used to rewrite the same rows, so one held cookie could write
+  without limit, outside the hourly allowance. A test now counts rows written by every repeated call. Found by
+  the builder writing the abuse document.
 - **The guest API** (`src/app/api/evening/**`). The phone makes its key before it calls, so a repeated start or
   join returns the same seat. Refusals carry a code, never a reason that separates wrong, expired and full.
