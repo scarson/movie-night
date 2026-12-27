@@ -168,7 +168,7 @@ describe("1.4.11 — every remaining slate use is non-interactive", () => {
     "app/results/[sessionId]/page.tsx": 1, // rail under the tablist; tabs mark themselves in amber
     "components/site-footer.tsx": 1,
     "components/taste-map.tsx": 1,
-    "components/nav.tsx": 3, // menu panel edge + two hover washes
+    "components/nav.tsx": 4, // menu panel edge + three hover washes
     "components/mood-screen.tsx": 2, // panel edge + divider
     "components/refine-panel.tsx": 1, // panel edge
     "components/title-search.tsx": 3, // results panel edge, option divider, hover wash

@@ -4094,3 +4094,7 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   resending the answers, and the shared moment for the film. Answers wait in sessionStorage until the server has all
   four, so a refresh in the middle keeps them. Every retry of a start or join reuses its key, so a lost reply does not
   lose the seat.
+- **The evening's screens** (`src/components/evening/`, `/evening`, `/join`, and the start on the landing page). Taps
+  in a question's first 350 ms are ignored, so a double tap cannot answer the next one. The code is removed from the
+  address bar on arrival. The TMDB preconnect moved out of the root layout to the four routes that show posters, so a
+  guest evening never contacts TMDB.

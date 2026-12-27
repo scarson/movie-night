@@ -12,6 +12,9 @@ vi.mock("next/font/local", () => ({
   default: () => ({ variable: "--font-satoshi", className: "font-satoshi" }),
 }));
 
+let pathname = "/";
+vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
+
 import RootLayout from "@/app/layout";
 
 describe("RootLayout", () => {
@@ -30,15 +33,11 @@ describe("RootLayout", () => {
     expect(markup).toContain("--font-satoshi");
   });
 
-  it("preconnects to the poster origin in the no-CORS mode the posters use", () => {
-    const link = markup.match(/<link[^>]*href="https:\/\/image\.tmdb\.org"[^>]*>/);
-    expect(link).not.toBeNull();
-    expect(link![0]).toContain('rel="preconnect"');
-    // image.tmdb.org serves no Access-Control-Allow-Origin and Poster renders a
-    // bare <img src>, so the posters are no-CORS requests. Browsers pool CORS
-    // and no-CORS connections separately, so a crossorigin preconnect here would
-    // warm a socket the LCP poster can never reuse.
-    expect(link![0]).not.toContain("crossorigin");
+  it("hints at the poster origin only on the routes that show posters", () => {
+    expect(markup).not.toContain("image.tmdb.org");
+    pathname = "/profile";
+    expect(renderToStaticMarkup(<RootLayout>x</RootLayout>)).toContain("https://image.tmdb.org");
+    pathname = "/";
   });
 
   it("renders page content inside the layout", () => {
