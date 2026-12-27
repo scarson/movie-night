@@ -2,7 +2,7 @@
 // ABOUTME: A route that loses them leaves the browser with a spent refresh token: signed out.
 
 import { readFileSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { getCloudflareContext } from "@opennextjs/cloudflare";
@@ -132,6 +132,7 @@ describe("a session rotated while answering a request", () => {
   it("is covered here for every route that authenticates", () => {
     const root = join(process.cwd(), "src/app/api");
     const handlers = readdirSync(root, { recursive: true, encoding: "utf8" })
+      .map((file) => file.replaceAll(sep, "/"))
       .filter((file) => file.endsWith("route.ts"))
       .flatMap((file) => {
         const source = readFileSync(join(root, file), "utf8");

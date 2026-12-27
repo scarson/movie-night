@@ -190,7 +190,7 @@ describe("1.4.11 — every remaining slate use is non-interactive", () => {
           walk(full);
         } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
           const hits = readFileSync(full, "utf8").match(/-slate\b/g);
-          if (hits) counts[path.relative(SRC, full)] = hits.length;
+          if (hits) counts[path.relative(SRC, full).replaceAll(path.sep, "/")] = hits.length;
         }
       }
     };
@@ -237,7 +237,7 @@ describe("no state is drawn with opacity", () => {
           walk(full);
         } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
           const hits = readFileSync(full, "utf8").match(/\bopacity-/g);
-          if (hits) counts[path.relative(SRC, full)] = hits.length;
+          if (hits) counts[path.relative(SRC, full).replaceAll(path.sep, "/")] = hits.length;
         }
       }
     };

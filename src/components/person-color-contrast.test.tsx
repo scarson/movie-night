@@ -124,7 +124,7 @@ describe("person colors — the enumeration is complete", () => {
         if (entry.isDirectory()) {
           walk(full);
         } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
-          files.push([path.relative(SRC, full), readFileSync(full, "utf8")]);
+          files.push([path.relative(SRC, full).replaceAll(path.sep, "/"), readFileSync(full, "utf8")]);
         }
       }
     };
@@ -161,7 +161,7 @@ describe("person colors — the enumeration is complete", () => {
     // A component importing personColor()/PERSON_COLORS would paint these hues
     // on a surface this sweep never measured, without tripping the count above.
     const borrowers = sources()
-      .filter(([file]) => file !== path.join("components", "taste-map.tsx"))
+      .filter(([file]) => file !== "components/taste-map.tsx")
       .filter(([, contents]) => /\b(?:personColor|PERSON_COLORS)\b/.test(contents))
       .map(([file]) => file);
     expect(borrowers).toEqual([]);

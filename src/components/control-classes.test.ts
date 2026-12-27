@@ -38,7 +38,7 @@ function sourceFiles(): [string, string][] {
       if (entry.isDirectory()) {
         walk(full);
       } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
-        files.push([path.relative(SRC, full), readFileSync(full, "utf8")]);
+        files.push([path.relative(SRC, full).replaceAll(path.sep, "/"), readFileSync(full, "utf8")]);
       }
     }
   };
