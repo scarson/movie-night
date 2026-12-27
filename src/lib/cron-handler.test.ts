@@ -688,4 +688,31 @@ describe("runScheduled", () => {
 
     expect(logError).not.toHaveBeenCalled();
   });
+
+  it("sweeps expired guest evenings on the hourly schedule, and leaves TMDB alone", async () => {
+    const db = createFakeD1(loadMigration());
+    await db
+      .prepare(
+        `INSERT INTO guest_evenings (id, code, code_expires_at, created_at, expires_at)
+         VALUES ('old', 'BCDFGH', ?, ?, ?), ('new', 'JKMNPQ', ?, ?, ?)`
+      )
+      .bind(OLD_TIMESTAMP, OLD_TIMESTAMP, OLD_TIMESTAMP, daysAgo(-1), daysAgo(0), daysAgo(-1))
+      .run();
+    await seedTitle(db, { tmdbId: 1, title: "Stale", popularity: 1, lastRefreshedAt: null });
+    const fetchStub = vi.fn();
+    const log = vi.fn();
+
+    await runScheduled(
+      { ...controller, cron: "30 * * * *" },
+      fakeEnv(db),
+      fetchStub as unknown as typeof fetch,
+      log,
+      vi.fn()
+    );
+
+    const { results } = await db.prepare("SELECT id FROM guest_evenings").all();
+    expect(results).toEqual([{ id: "new" }]);
+    expect(fetchStub).not.toHaveBeenCalled();
+    expect(log).toHaveBeenLastCalledWith('{"event":"guest_sweep","deleted":1}');
+  });
 });

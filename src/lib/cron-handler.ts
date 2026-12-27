@@ -1,7 +1,8 @@
-// ABOUTME: Weekly cron orchestrator that refreshes streaming availability, popularity,
-// ABOUTME: and vote counts from TMDB for the titles it tried least recently.
+// ABOUTME: Cron work: the hourly sweep of expired guest evenings, and the weekly TMDB refresh of
+// ABOUTME: streaming, popularity and vote counts for the titles it tried least recently.
 import { detailToEnrichment, fetchMovieDetail } from "./tmdb";
 import { sqliteIsoNow } from "./db";
+import { sweepExpiredEvenings } from "./guest-evenings";
 import { logEvent, type LogSink } from "./log";
 
 // One external subrequest per title (fetchMovieDetail folds keywords, credits
@@ -13,6 +14,9 @@ import { logEvent, type LogSink } from "./log";
 // Workers Paid is required — see docs/deploy.md §Plan-tier check.
 const STALE_TITLES_LIMIT = 200;
 const BATCH_CHUNK_SIZE = 25;
+
+/** The hourly schedule in wrangler.jsonc. Every other schedule runs the weekly refresh. */
+const GUEST_SWEEP_CRON = "30 * * * *";
 
 // A total TMDB outage fails all 200 titles. Naming a handful separates "these
 // specific ids are gone upstream" from "TMDB is down" without carrying 200 ids
@@ -171,7 +175,11 @@ export async function runScheduled(
   logEvent("cron_started", schedule, log);
 
   try {
-    await runWeeklyRefresh(env, fetchImpl, log);
+    if (controller.cron === GUEST_SWEEP_CRON) {
+      logEvent("guest_sweep", { deleted: await sweepExpiredEvenings(env.DB) }, log);
+    } else {
+      await runWeeklyRefresh(env, fetchImpl, log);
+    }
   } catch (err) {
     logEvent("cron_failed", { ...schedule, message: String(err) }, logError);
     throw err;
