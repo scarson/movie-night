@@ -4081,3 +4081,8 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   still make an answer very likely. `dev/research/2026-12-27-guest-picker.md` has the measurements, and why the only
   safe "how far apart" number has two values. `src/lib/guest-films.ts` is server only, and a test walks the client
   imports to prove it.
+- **The shared card** (`src/components/evening-card.tsx`, `share-card.tsx`). Its link holds a film id and the gap, so
+  no evening has to be stored for it. The picture is drawn before the tap, because a phone opens its share sheet only
+  straight after one, and the link travels in the share text because some apps drop a separate address when a file is
+  attached. The app shows the version without a number; `dev/reports/screenshots/2026-12-27-card-*.png` has both.
+  Not tested: real share sheets on iOS and Android.
