@@ -4072,3 +4072,6 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   hash, so that phone cannot reopen or keep the evening. The other seat is untouched, and the hourly sweep removes
   the evening once nobody keeps it. The privacy page wording is a draft for Sam to approve, with the open points in
   `dev/plans/2026-12-27-privacy-draft.md`. Migration `0006` must be applied before the deploy, or deletion fails.
+- **Preflight checks the rate limit bindings and both schedules.** It also runs the installed wrangler with Node,
+  because Windows cannot spawn `npx`. `docs/security/abuse-surface.md` has the worst-case cost of guest traffic:
+  database writes are bounded by the hourly allowance, and request charges are not bounded in total.

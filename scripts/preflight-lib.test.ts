@@ -14,9 +14,11 @@ import {
   migrationCheck,
   migrationExpectations,
   parseJsonc,
+  rateLimitCheck,
   secretCheck,
   stripAnsi,
   unmetExpectations,
+  type RateLimitBindingConfig,
   type SchemaSnapshot,
 } from "./preflight-lib";
 
@@ -115,7 +117,7 @@ describe("parseJsonc", () => {
     };
 
     expect(config.name).toBe("movie-night");
-    expect(config.triggers.crons).toEqual(["0 9 * * 1"]);
+    expect(config.triggers.crons).toEqual(["0 9 * * 1", "30 * * * *"]);
     expect(config.d1_databases[0].binding).toBe("DB");
   });
 
@@ -197,6 +199,9 @@ describe("migrationExpectations", () => {
     expect(kinds).toContainEqual({ kind: "column", table: "sessions", column: "rotated_at" });
     expect(kinds).toContainEqual({ kind: "column", table: "titles", column: "last_refresh_attempt_at" });
     expect(kinds).toContainEqual({ kind: "index", name: "idx_recommendations_created_at" });
+    for (const name of ["guest_evenings", "guest_seats", "guest_usage"]) {
+      expect(kinds).toContainEqual({ kind: "table", name });
+    }
     // 0001 creates it, 0004 drops it.
     expect(kinds).toContainEqual({ kind: "absent", name: "idx_recommendations_session" });
     expect(kinds).not.toContainEqual({ kind: "index", name: "idx_recommendations_session" });
@@ -427,6 +432,45 @@ describe("cronCheck", () => {
 
     expect(result.ok).toBe(false);
     expect(result.remedy).toContain("worker.ts");
+  });
+});
+
+describe("rateLimitCheck", () => {
+  const EXPECTED = ["GUEST_START_LIMIT", "GUEST_JOIN_LIMIT", "GUEST_READ_LIMIT"];
+  const limit = (name: string, namespace_id: string) => ({
+    name,
+    namespace_id,
+    simple: { limit: 10, period: 60 },
+  });
+  const ALL = EXPECTED.map((name, i) => limit(name, String(i + 1)));
+
+  it("passes on the project's own wrangler.jsonc", () => {
+    const config = parseJsonc(readFileSync(join(__dirname, "..", "wrangler.jsonc"), "utf-8")) as {
+      ratelimits: RateLimitBindingConfig[];
+    };
+
+    expect(rateLimitCheck(config.ratelimits, EXPECTED).ok).toBe(true);
+  });
+
+  it("names every binding that is missing, since a request that needs one fails", () => {
+    const result = rateLimitCheck([ALL[0]], EXPECTED);
+
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("GUEST_JOIN_LIMIT");
+    expect(result.detail).toContain("GUEST_READ_LIMIT");
+    expect(result.detail).not.toContain("GUEST_START_LIMIT");
+    expect(result.remedy).toContain("wrangler.jsonc");
+  });
+
+  it("fails when two bindings share a namespace, which makes them share one count", () => {
+    const result = rateLimitCheck([ALL[0], ALL[1], limit("GUEST_READ_LIMIT", "2")], EXPECTED);
+
+    expect(result.ok).toBe(false);
+    expect(result.detail).toContain("GUEST_JOIN_LIMIT and GUEST_READ_LIMIT share namespace_id 2");
+  });
+
+  it("fails with nothing declared", () => {
+    expect(rateLimitCheck([], EXPECTED).ok).toBe(false);
   });
 });
 

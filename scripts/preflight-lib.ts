@@ -384,7 +384,7 @@ export function cronCheck(
       name: "cron trigger registered",
       ok: false,
       detail: `wrangler.jsonc declares [${configured.join(", ") || "none"}], expected [${expected.join(", ")}]`,
-      remedy: `Set triggers.crons to ["${expected.join('", "')}"] in wrangler.jsonc. The weekly refresh sweeps STALE_TITLES_LIMIT titles per run and is sized for a weekly cadence — a faster cron burns TMDB quota without refreshing more of the catalog.`,
+      remedy: `Set triggers.crons to ["${expected.join('", "')}"] in wrangler.jsonc. The hourly entry deletes expired guest evenings. The weekly refresh sweeps STALE_TITLES_LIMIT titles per run and is sized for a weekly cadence — a faster cron burns TMDB quota without refreshing more of the catalog.`,
     };
   }
 
@@ -401,6 +401,36 @@ export function cronCheck(
     name: "cron trigger registered",
     ok: true,
     detail: `[${configured.join(", ")}] configured, scheduled() handler present`,
+  };
+}
+
+export interface RateLimitBindingConfig {
+  name: string;
+  namespace_id: string;
+}
+
+/**
+ * worker.ts calls these bindings before anything else runs, so a missing one
+ * fails the requests that need it. Two that share a namespace_id share one count.
+ */
+export function rateLimitCheck(bindings: RateLimitBindingConfig[], expected: string[]): CheckResult {
+  const name = "rate limit bindings configured";
+  const declared = expected.flatMap((wanted) => bindings.find((b) => b.name === wanted) ?? []);
+  const missing = expected.filter((wanted) => !declared.some((b) => b.name === wanted));
+  const shared = declared.flatMap((b, i) =>
+    declared
+      .slice(i + 1)
+      .filter((other) => other.namespace_id === b.namespace_id)
+      .map((other) => `${b.name} and ${other.name} share namespace_id ${b.namespace_id}`)
+  );
+  const problems = [...(missing.length > 0 ? [`missing: ${missing.join(", ")}`] : []), ...shared];
+
+  if (problems.length === 0) return { name, ok: true, detail: expected.join(", ") };
+  return {
+    name,
+    ok: false,
+    detail: problems.join("; "),
+    remedy: `Declare each of ${expected.join(", ")} under ratelimits in wrangler.jsonc, with a namespace_id of its own.`,
   };
 }
 

@@ -9,8 +9,10 @@ nothing.** `MAX_UNKNOWN_IDS_PER_PUT` (50 TMDB fetches per save), `MAX_ROUNDS_PER
 (10 rounds per session) and `MAX_RESOLVED_IDS` (100 ids per lookup) are all per-request
 ceilings. Before this pass, exactly one route in the app limited *requests*: group join.
 
-Every limit lives in `RATE_LIMITS` in `src/lib/rate-limit.ts`, backed by the `rate_limit_log`
-table. `src/lib/rate-limit.test.ts` pins the numbers, so changing one fails a test first.
+Every per-user limit lives in `RATE_LIMITS` in `src/lib/rate-limit.ts`, backed by the `rate_limit_log`
+table. `src/lib/rate-limit.test.ts` pins the numbers, so changing one fails a test first. Guest
+evenings (two phones, no sign-in) have no user to count, and are limited differently: see
+[Guest evenings](#guest-evenings).
 
 ---
 
@@ -48,6 +50,7 @@ people. "Theoretical" means the attack works but nobody plausibly runs it at thi
 | `GET /api/auth/me` | yes | 1 indexed read | |
 | `GET /api/titles/search?ids=` | yes | ≤2 chunked `IN (…)` reads (ids capped at 100, chunked at 90 per PLAT-1) | |
 | `GET /api/titles/search?popular=` | yes | 1 indexed read, `LIMIT 12` | |
+| `GET /api/evenings` | yes | 1 indexed read of the caller's kept evenings, at most 100 returned | An account can keep only evenings its own phone finished, so the hourly allowance bounds this too. |
 
 ### Tier 4 — unauthenticated
 
@@ -65,6 +68,81 @@ a victim's browser so the victim silently signs in as the attacker — which `ht
 `SameSite=Lax` makes impractical. The prize would be a victim filling in a profile, or joining
 a group, on the attacker's account. Theoretical at this scale; the concrete gap is only that a failed exchange leaves the
 state cookie live for the rest of its 600 seconds.
+
+---
+
+## Guest evenings
+
+Two phones choose a film with no account (`dev/plans/2026-12-27-two-phone-evening.md`, the design). Every
+route here except keep is unauthenticated. Platform facts and prices below come from
+`dev/research/2026-12-27-guest-evening-cloudflare-facts.md` (Cloudflare limits and prices, checked
+2026-12-27).
+
+| Route | Cost of one request | What repeating it buys | Bound now |
+|---|---|---|---|
+| `POST /api/evening` (start) | 1 batch of 3 conditional writes + 2 reads. About 8 rows written when it starts an evening, **none when refused** | New evenings, until the hour's allowance is gone | `GUEST_START_LIMIT` 10 / min per address, then `GUEST_EVENINGS_PER_HOUR` |
+| `POST /api/evening/join` | 1 batch (a conditional insert and a read) + 1 read on success. About 3 rows written, once per evening | Code guessing, see below | `GUEST_JOIN_LIMIT` 20 / min per address |
+| `GET /api/evening` (poll) | 1 indexed read of the caller's seat, its evening and the other seat. **No D1 at all without a guest cookie** | Worker requests and CPU time | `GUEST_READ_LIMIT` 900 / min per address |
+| `POST /api/evening/answers` | 1 conditional write + 1 read. The second person's request also chooses the film: 1 read, 1 batch, 1 read | Nothing: answers are stored once and the film is chosen once | `GUEST_READ_LIMIT`, shared with polling |
+| `DELETE /api/evening` (leave) | 1 batch of 2 conditional writes, only with a guest cookie | Nothing: an evening ends once, and answers are erased once | `GUEST_READ_LIMIT`, shared with polling |
+| `POST /api/evening/keep` | Needs an account. 1 conditional write + 1 read | Nothing: a repeat writes no row | `GUEST_READ_LIMIT`, shared with polling |
+
+### Three layers
+
+1. **Per address, at Cloudflare.** `worker.ts` asks the rate limiting bindings before Next or D1 runs. The
+   counts stay in Cloudflare's limiter, so no address becomes a row in our database. IPv6 addresses are cut
+   to their first 64 bits. The counts are approximate and separate in each Cloudflare location, so this
+   slows one script down and does not bound a total.
+2. **For the whole app, in D1.** `GUEST_EVENINGS_PER_HOUR` (default 300, `0` switches the feature off) is
+   checked inside the insert that starts an evening. Every other guest write happens at most once per
+   evening, which a test checks by repeating every guest call, so this bounds rows and write cost.
+3. **No paid call.** The film comes from a list in the app. No guest route calls Anthropic or TMDB.
+
+### Worst case
+
+**Database: bounded.** Someone uses the whole allowance every hour for 30 days and takes every evening to a
+film.
+
+- Evenings: 300 × 24 × 30 = 216,000.
+- Rows written per evening, counting one extra row for each index entry: start 8, join 3, two sets of answers
+  2, film 3, deletion by the sweep 10. Total 26. This is counted from the schema, not measured.
+- Rows written: 216,000 × 26 = 5.6 million, 11% of the 50 million included each month. With the allowance
+  already spent, at $1.00 per million: **$5.62 a month.**
+- Table size: unclaimed evenings live up to 24 hours plus the wait for the hourly sweep, so about
+  300 × 25 = 7,500 at a time.
+
+**Requests: not bounded in total.** One address in one Cloudflare location, polling at the full limit for 30
+days:
+
+| Item | Arithmetic | Beyond the included amount | If the included amount is already used |
+|---|---|---|---|
+| Requests | 900 × 60 × 24 × 30 = 38.9 million | 28.9 million × $0.30 = $8.66 | $11.66 |
+| CPU, at an assumed 7 ms each | 38.9 million × 7 ms = 272 million ms | 242 million × $0.02 = $4.84 | $5.44 |
+| D1 rows read, at an assumed 6 each | 233 million | $0 (25 billion included) | $0.23 |
+| **Total a month** | | **$13.50** | **$17.33** |
+
+Each further address or location adds up to $17.33. Requests refused with a 429 still cost $0.30 per million
+and a little CPU, because the Worker runs in order to refuse them. The same is true of any public page, and
+Cloudflare's account-wide Workers spending limit is the only total cap on it. Our real CPU time per request
+has not been measured.
+
+### Guessing a code
+
+A code is 6 characters from 27, so there are 387 million. It works for 10 minutes and for one person. If two
+hours' allowances were open at once (600 codes), one address making 20 tries a minute would hit one about
+every 22 days. The prize is the second seat in a stranger's evening, whose partner is then refused. It shows
+no answers and no names.
+
+### The accepted trade
+
+A flood from many addresses can use up the hour's allowance. Couples who try to start are then told the app is
+busy until the next hour. Evenings already started, and signed-in members, are not affected. This was chosen
+over an unbounded bill. Each refused start logs `guest_evenings_full`. If it happens, Cloudflare Turnstile on
+starting an evening is the next step.
+
+The Worker's `workers.dev` address, if it is live, passes through layers 1 to 3 but not through any firewall
+rule on `scarson.io`: see `docs/deploy.md` §Guest evenings (settings, the open `workers.dev` question and an
+optional firewall rule).
 
 ---
 
@@ -173,7 +251,8 @@ requiring auth.
 4. **Cloudflare-layer rate limiting for the unauthenticated routes.** The OAuth callback,
    `/api/auth/google` and logout are best limited by IP at the edge, where the key space is
    the platform's problem rather than a D1 table's. This is a dashboard/wrangler
-   configuration decision, not a code change.
+   configuration decision, not a code change. Guest evenings already use Cloudflare's rate
+   limiting binding, called from `worker.ts`; the same function could cover these routes.
 
 5. **D1 row flooding by an authenticated user** (session and group creation). Options: cap
    rows per user, add rate limits to both routes for symmetry, or accept it and watch. At
