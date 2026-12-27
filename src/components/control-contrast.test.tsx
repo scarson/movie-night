@@ -161,7 +161,7 @@ describe("1.4.11 — every remaining slate use is non-interactive", () => {
     "app/quick/page.tsx": 1,
     "app/tonight/page.tsx": 1,
     "app/ritual/page.tsx": 1,
-    "app/privacy/page.tsx": 3, // list bullet markers; list structure carries the meaning
+    "app/privacy/page.tsx": 4, // list bullet markers; list structure carries the meaning
     "app/profile/page.tsx": 1, // section divider
     "app/groups/page.tsx": 5, // 2 panel edges, code display, 2 dividers
     "app/groups/join/[code]/page.tsx": 1, // invite-code display, not a control

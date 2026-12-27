@@ -70,4 +70,57 @@ describe("PrivacyPage", () => {
     const classes = screen.getByRole("link", { name: /samuel\.carson/ }).className.split(" ");
     expect(classes).toContain("underline");
   });
+
+  describe("evenings on two phones", () => {
+    it("says what is stored without an account, and why", () => {
+      render(<PrivacyPage />);
+      expect(item("What we store")).toMatch(/answers to four questions/i);
+      expect(item("What we store")).toMatch(/both phones can show the same result/i);
+      expect(item("What we store")).toMatch(/no name or email address/i);
+    });
+
+    it("says when answers go, who never sees them, and what still hints at them", () => {
+      render(<PrivacyPage />);
+      expect(item("Your answers")).toMatch(/never shown to the other person/i);
+      expect(item("Your answers")).toMatch(/erased in the same step that saves the film/i);
+      expect(item("Your answers")).toMatch(/made from both sets of answers, so they can hint/i);
+    });
+
+    it("admits that the database's history outlasts an erasure", () => {
+      render(<PrivacyPage />);
+      expect(item("Cloudflare")).toMatch(/history of the database for 30 days/i);
+      expect(item("Cloudflare")).toMatch(/erased or deleted/i);
+    });
+
+    it("names the cookie's purpose and life, and the evening's", () => {
+      render(<PrivacyPage />);
+      expect(item("On your phone")).toMatch(/one cookie .* lasts 24 hours/i);
+      expect(item("On your phone")).toMatch(/browser also holds the answers you have tapped/i);
+      expect(item("How long it lasts")).toMatch(/after 24 hours neither phone can open/i);
+      expect(item("How long it lasts")).toMatch(/every hour/i);
+      expect(item("How long it lasts")).toMatch(/unless one of you has kept it/i);
+    });
+
+    it("says what keeping one saves, and what deleting the account does to it", () => {
+      render(<PrivacyPage />);
+      expect(item("Keeping an evening")).toMatch(/saved to your account/i);
+      const section = screen.getByRole("heading", { name: /deleting your account/i }).closest("section")!;
+      expect(section.textContent).toMatch(/if the other person kept the evening too, it stays in their account/i);
+      expect(section.textContent).toMatch(/until its 24 hours are up/i);
+    });
+
+    it("says who is not involved, and what a shared link gives away", () => {
+      render(<PrivacyPage />);
+      expect(item("Choosing the film")).toMatch(/no AI company/i);
+      expect(item("Choosing the film")).toMatch(/do not contact TMDB or send it anything/i);
+      expect(item("Sharing a card")).toMatch(/link contains the film and the line about taste/i);
+    });
+
+    it("says what Cloudflare sees of a visitor, and what is never in an address", () => {
+      render(<PrivacyPage />);
+      expect(item("Cloudflare")).toMatch(/can also hold your IP address/i);
+      expect(item("Cloudflare")).toMatch(/counts requests by IP address to limit abuse/i);
+      expect(item("Cloudflare")).toMatch(/joins two phones and the answers.* are never part of an address/i);
+    });
+  });
 });

@@ -51,6 +51,63 @@ export default function PrivacyPage() {
 
       <section className="mt-2xl">
         <h2 className="font-display text-[1.75rem]/snug font-bold text-cream">
+          Evenings on two phones
+        </h2>
+        <p className="mt-md text-base/relaxed text-cream">
+          Two people can choose a film on their own phones without an account.
+          This is what happens to that evening.
+        </p>
+        <ul className="mt-md list-disc space-y-md pl-lg text-base/relaxed text-cream marker:text-slate">
+          <li>
+            <strong className="font-semibold">What we store</strong>{" — "}
+            each person&apos;s answers to four questions, the short code that
+            joins the two phones, and the times things happened. Then the film,
+            the alternatives, and one line about where your tastes differ. We
+            keep these so both phones can show the same result. There is no name
+            or email address with them.
+          </li>
+          <li>
+            <strong className="font-semibold">Your answers</strong>{" — "}never
+            shown to the other person, who can only see whether you have
+            finished. They are erased in the same step that saves the film. If
+            someone leaves before there is a film, they are erased then. The film
+            and the line about taste are made from both sets of answers, so they
+            can hint at what each of you said.
+          </li>
+          <li>
+            <strong className="font-semibold">On your phone</strong>{" — "}one
+            cookie tells the app which evening your phone is in, and it lasts 24
+            hours. So that a reload does not lose your place, your browser also
+            holds the answers you have tapped until the app has them all, the code
+            while you are joining, and the time the evening ends.
+          </li>
+          <li>
+            <strong className="font-semibold">How long it lasts</strong>{" — "}
+            after 24 hours neither phone can open the evening. A job that runs
+            every hour then deletes it, with any answers still in it, unless one
+            of you has kept it.
+          </li>
+          <li>
+            <strong className="font-semibold">Keeping an evening</strong>{" — "}
+            if you sign in and keep one, its date, the film, the alternatives,
+            and the line about taste are saved to your account until you delete
+            your account.
+          </li>
+          <li>
+            <strong className="font-semibold">Choosing the film</strong>{" — "}
+            the app does this itself, from its own list of films. No AI company
+            is involved. These evenings do not contact TMDB or send it anything.
+          </li>
+          <li>
+            <strong className="font-semibold">Sharing a card</strong>{" — "}the
+            link contains the film and the line about taste. Anyone who has the
+            link can see both.
+          </li>
+        </ul>
+      </section>
+
+      <section className="mt-2xl">
+        <h2 className="font-display text-[1.75rem]/snug font-bold text-cream">
           What we never do
         </h2>
         <ul className="mt-md list-disc space-y-md pl-lg text-base/relaxed text-cream marker:text-slate">
@@ -95,7 +152,14 @@ export default function PrivacyPage() {
             <strong className="font-semibold">Cloudflare</strong>{" — "}hosts
             the app and its database, so every request passes through it. Its
             logs keep the address of each page and request for seven days, and
-            that can include words you search for and invite codes.
+            that can include words you search for, group invite codes, and the
+            film on a shared card. They can also hold your IP address. The code
+            that joins two phones and the answers you give there are never part
+            of an address. For evenings on two phones, Cloudflare also counts
+            requests by IP address to limit abuse; we don&apos;t save those
+            addresses in our database. Cloudflare keeps a history of the database
+            for 30 days so it can be restored, so anything erased or deleted can
+            stay in that history until then.
           </li>
         </ul>
       </section>
@@ -114,6 +178,12 @@ export default function PrivacyPage() {
           erased from the ones you started. Feedback typed on the picks is erased
           from all of them, whoever typed it. What the AI wrote about those
           evenings stays.
+        </p>
+        <p className="mt-md text-base/relaxed text-cream">
+          Evenings you kept from two phones leave your account, and the phone you
+          kept them on can no longer open them. If the other person kept the
+          evening too, it stays in their account. If they didn&apos;t, their
+          phone can open it until its 24 hours are up, and then it is deleted.
         </p>
       </section>
 

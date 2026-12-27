@@ -10,6 +10,8 @@ import { createFakeD1, loadMigration } from "@/test/fake-d1";
 import { sha256 } from "@/lib/auth";
 import { createMovieSession } from "@/lib/movie-sessions";
 import * as authMe from "@/app/api/auth/me/route";
+import * as eveningKeep from "@/app/api/evening/keep/route";
+import * as evenings from "@/app/api/evenings/route";
 import * as groups from "@/app/api/groups/route";
 import * as group from "@/app/api/groups/[id]/route";
 import * as groupLeave from "@/app/api/groups/[id]/leave/route";
@@ -82,6 +84,8 @@ interface Case {
 
 const CASES: Case[] = [
   { handler: "auth/me GET", status: 200, call: () => authMe.GET(request("GET")) },
+  { handler: "evening/keep POST", status: 404, call: () => eveningKeep.POST(request("POST")) },
+  { handler: "evenings GET", status: 200, call: () => evenings.GET(request("GET")) },
   { handler: "groups GET", status: 200, call: () => groups.GET(request("GET")) },
   { handler: "groups POST", status: 200, call: () => groups.POST(request("POST", { name: "Sofa" })) },
   { handler: "groups POST", status: 400, call: () => groups.POST(request("POST", {})) },

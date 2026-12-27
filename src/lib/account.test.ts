@@ -1,11 +1,29 @@
 // ABOUTME: Tests for deleteAccount — deletes the user row while anonymizing shared
 // ABOUTME: session_members/movie_sessions records instead of cascading their deletion.
 
-import { describe, it, expect } from "vitest";
+import { afterEach, beforeEach, describe, it, expect, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { getCloudflareContext } from "@opennextjs/cloudflare";
+import * as keepRoute from "@/app/api/evening/keep/route";
+import * as eveningsRoute from "@/app/api/evenings/route";
 import { createFakeD1, loadMigration } from "@/test/fake-d1";
+import type { EveningResult } from "@/types/evening";
 import type { MatchingResponse } from "@/types/matching";
 import { deleteAccount, DELETED_USER_LABEL } from "./account";
+import { createJWT } from "./auth";
+import {
+  EVENING_LIFETIME_MS,
+  joinEvening,
+  keepEvening,
+  listKeptEvenings,
+  startEvening,
+  submitAnswers,
+  sweepExpiredEvenings,
+  viewEvening,
+} from "./guest-evenings";
 import { RATE_LIMITS } from "./rate-limit";
+
+vi.mock("@opennextjs/cloudflare", () => ({ getCloudflareContext: vi.fn() }));
 
 const NOW = "2026-01-01T00:00:00.000Z";
 
@@ -841,5 +859,138 @@ describe("deleteAccount — scrubbing the deleted name from persisted rounds", (
     const doc = await storedRound(db, "rec-other");
     expect(doc.tasteMap.members[0].name).toBe("Alice");
     expect(doc.conversational).toContain("Alice");
+  });
+});
+
+describe("deleteAccount — evenings kept from a guest evening", () => {
+  const HOST_KEY = "11111111-1111-4111-8111-111111111111";
+  const GUEST_KEY = "22222222-2222-4222-8222-222222222222";
+  const RESULT: EveningResult = {
+    film: { id: "Q1", title: "The Middle Film", year: 1999, minutes: 101, genres: [], directors: [], reason: "Short." },
+    alternatives: [],
+    gap: "mood",
+  };
+  const JWT_SECRET = "test-jwt-secret";
+
+  let db: D1Database;
+
+  beforeEach(async () => {
+    vi.useFakeTimers({ now: new Date("2026-12-27T19:30:00.000Z"), toFake: ["Date"] });
+    db = createFakeD1(loadMigration());
+    await seedUser(db, "u1", "u1@example.com");
+    await seedUser(db, "u2", "u2@example.com");
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  /** An evening two phones finished: HOST_KEY holds seat 1 and GUEST_KEY seat 2. */
+  async function finishedEvening(hostKey = HOST_KEY, guestKey = GUEST_KEY) {
+    await startEvening(db, { key: hostKey, currentKey: null, perHour: 100 });
+    const view = await viewEvening(db, hostKey);
+    if (view.stage !== "inviting") throw new Error(`expected inviting, got ${view.stage}`);
+    await joinEvening(db, { code: view.code, key: guestKey, currentKey: null });
+    const answers = { length: "short", mood: "laugh", familiarity: "familiar", veto: "none" } as const;
+    await submitAnswers(db, hostKey, answers, () => RESULT);
+    await submitAnswers(db, guestKey, answers, () => RESULT);
+  }
+
+  const passADay = () => vi.setSystemTime(Date.now() + EVENING_LIFETIME_MS + 1);
+  const seats = async () =>
+    (await db.prepare("SELECT seat, key_hash, user_id FROM guest_seats ORDER BY seat").all()).results;
+
+  it("leaves the evening with the other person who kept it", async () => {
+    await finishedEvening();
+    await keepEvening(db, HOST_KEY, "u1");
+    await keepEvening(db, GUEST_KEY, "u2");
+    const before = await listKeptEvenings(db, "u2");
+    const [, guestSeat] = await seats();
+
+    await deleteAccount(db, "u1");
+
+    expect(await viewEvening(db, HOST_KEY)).toEqual({ stage: "none" });
+    expect(await viewEvening(db, GUEST_KEY)).toMatchObject({ stage: "revealed", kept: true });
+    expect((await seats())[1]).toEqual(guestSeat);
+    passADay();
+    expect(await sweepExpiredEvenings(db)).toBe(0);
+    expect(before).toHaveLength(1);
+    expect(await listKeptEvenings(db, "u2")).toEqual(before);
+  });
+
+  it("leaves it on the other phone for the rest of its day when only the deleted account kept it", async () => {
+    await finishedEvening();
+    await keepEvening(db, HOST_KEY, "u1");
+
+    await deleteAccount(db, "u1");
+
+    expect(await viewEvening(db, HOST_KEY)).toEqual({ stage: "none" });
+    expect(await viewEvening(db, GUEST_KEY)).toMatchObject({ stage: "revealed", kept: false });
+    expect(await keepEvening(db, GUEST_KEY, "u2")).toBe(true);
+  });
+
+  it("lets the next sweep delete an older evening nobody else kept", async () => {
+    await finishedEvening();
+    await keepEvening(db, HOST_KEY, "u1");
+    passADay();
+    expect(await sweepExpiredEvenings(db)).toBe(0);
+
+    await deleteAccount(db, "u1");
+
+    expect(await sweepExpiredEvenings(db)).toBe(1);
+    expect(await seats()).toEqual([]);
+  });
+
+  it("clears both seats when one account kept both", async () => {
+    await finishedEvening();
+    await keepEvening(db, HOST_KEY, "u1");
+    await keepEvening(db, GUEST_KEY, "u1");
+
+    await deleteAccount(db, "u1");
+
+    expect(await seats()).toEqual([
+      { seat: 1, key_hash: expect.stringMatching(/^deleted-[0-9a-f]{32}$/), user_id: null },
+      { seat: 2, key_hash: expect.stringMatching(/^deleted-[0-9a-f]{32}$/), user_id: null },
+    ]);
+    passADay();
+    expect(await sweepExpiredEvenings(db)).toBe(1);
+  });
+
+  it("changes nobody else's kept evenings", async () => {
+    await finishedEvening();
+    await keepEvening(db, HOST_KEY, "u1");
+    const [otherHost, otherGuest] = [HOST_KEY.replaceAll("1", "3"), GUEST_KEY.replaceAll("2", "5")];
+    await finishedEvening(otherHost, otherGuest);
+    await keepEvening(db, otherHost, "u2");
+    const before = await listKeptEvenings(db, "u2");
+
+    await deleteAccount(db, "u1");
+
+    expect(before).toHaveLength(1);
+    expect(await listKeptEvenings(db, "u2")).toEqual(before);
+    expect(await viewEvening(db, otherHost)).toMatchObject({ stage: "revealed", kept: true });
+    expect(await viewEvening(db, otherGuest)).toMatchObject({ stage: "revealed", kept: false });
+  });
+
+  it("cannot be undone with a sign-in cookie that outlives the account", async () => {
+    // The access cookie is a signed token, good for 15 minutes whatever happens to the account.
+    vi.mocked(getCloudflareContext).mockResolvedValue({ env: { DB: db, JWT_SECRET }, ctx: {} } as never);
+    await finishedEvening();
+    await keepEvening(db, HOST_KEY, "u1");
+    const jwt = await createJWT({ userId: "u1", email: "u1@example.com" }, JWT_SECRET);
+    const request = (key: string, method: string) =>
+      new NextRequest("https://example.com/api/x", {
+        method,
+        headers: { cookie: `mn-session=${jwt}; mn-guest=${key}` },
+      });
+
+    await deleteAccount(db, "u1");
+
+    // Their own phone's key, then the other phone's, whose seat is still live.
+    for (const key of [HOST_KEY, GUEST_KEY]) {
+      const refused = await keepRoute.POST(request(key, "POST"));
+      expect([refused.status, await refused.json()]).toEqual([404, { refusal: "no_evening" }]);
+    }
+    expect(await (await eveningsRoute.GET(request(HOST_KEY, "GET"))).json()).toEqual({ evenings: [] });
+    expect(await db.prepare("SELECT 1 FROM guest_seats WHERE user_id IS NOT NULL").first()).toBeNull();
   });
 });

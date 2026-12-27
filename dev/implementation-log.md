@@ -4068,3 +4068,7 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   `scripts/guest-films.mts`; `dev/research/2026-12-27-guest-film-list.md` has the query, the licence and the known
   weaknesses. Tone and pace come from genres, so they are crude. Gotcha: excluding a film promotes the next most
   famous one, so read the diff after every rebuild. 32 films are excluded by hand, each with its reason in the code.
+- **Account deletion covers kept evenings.** Deleting an account clears the seat's account and replaces its key
+  hash, so that phone cannot reopen or keep the evening. The other seat is untouched, and the hourly sweep removes
+  the evening once nobody keeps it. The privacy page wording is a draft for Sam to approve, with the open points in
+  `dev/plans/2026-12-27-privacy-draft.md`. Migration `0006` must be applied before the deploy, or deletion fails.

@@ -269,7 +269,8 @@ export default function ProfilePage() {
               sessions you ran together and what they were shown — stays with them, with your
               name replaced by &ldquo;[deleted user]&rdquo;, so their history doesn&apos;t
               develop holes. Feedback typed on the picks from those sessions is erased, whoever
-              typed it. This can&apos;t be undone.
+              typed it. Evenings you kept from two phones leave your account, which
+              doesn&apos;t take them away from the other person. This can&apos;t be undone.
             </p>
 
             <label htmlFor={confirmFieldId} className="mt-lg block text-sm text-cream">
