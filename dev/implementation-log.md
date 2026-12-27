@@ -4090,3 +4090,7 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   `guest-evenings.ts` and migration on a database in the page (sql.js from cdnjs). Only navigation, sign-in and the
   camera are stand-ins. Build it with `npx vite build --config dev/play/vite.config.mts` and publish `dev/play/dist`.
   It raises Tailwind's wide breakpoints, because `sm:` answers to the browser's width and not the phone frame's.
+- **Staying in step on the phone** (`src/hooks/use-evening.ts`, `src/lib/evening-client.ts`). Polling, sleep and wake,
+  resending the answers, and the shared moment for the film. Answers wait in sessionStorage until the server has all
+  four, so a refresh in the middle keeps them. Every retry of a start or join reuses its key, so a lost reply does not
+  lose the seat.
