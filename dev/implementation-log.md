@@ -4112,3 +4112,6 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
 - **A typed code costs six taps, not seven.** Found by the goal-based tests. `/join` puts the cursor in the field, and
   the join is sent at the sixth character. The page says so beforehand, which WCAG 3.2.2 (no surprise changes on input)
   requires. Focus alone was not enough, because an iPhone may not raise its keyboard without a tap on the field.
+- **Two leftovers from the accessibility check.** "Sign in" in the header was 42.8 px wide against the design's 44, and
+  no tool could judge text over the starfield's gradient. A test now computes that contrast at the brightest point:
+  ash is the lowest, at 5.03:1.

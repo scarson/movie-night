@@ -127,7 +127,7 @@ export function Nav() {
           <button
             type="button"
             onClick={() => signIn()}
-            className="flex min-h-11 items-center text-sm font-medium text-amber hover:text-warm-white"
+            className="flex min-h-11 min-w-11 items-center justify-end text-sm font-medium text-amber hover:text-warm-white"
           >
             Sign in
           </button>
