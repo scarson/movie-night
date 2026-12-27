@@ -1,11 +1,12 @@
 // ABOUTME: Post-deploy smoke check — fetches the deployed origin and verifies the landing
-// ABOUTME: page, security headers, unauthenticated refusal and immutable hashed assets.
+// ABOUTME: page, security headers, page cache, unauthenticated refusal and immutable hashed assets.
 import { formatCheck, type CheckResult } from "./preflight-lib";
 import {
   cacheControlCheck,
   extractHashedAssetPath,
   landingCheck,
   securityHeadersCheck,
+  storedPageCheck,
   unauthenticatedApiCheck,
 } from "./smoke-lib";
 
@@ -27,6 +28,7 @@ async function main(): Promise<void> {
     html = await landing.text();
     results.push(landingCheck(landing.status, html));
     results.push(securityHeadersCheck(landing.headers, "/"));
+    results.push(storedPageCheck(landing.headers.get("x-nextjs-cache"), "/"));
   } catch (err) {
     results.push({
       name: "landing page renders",

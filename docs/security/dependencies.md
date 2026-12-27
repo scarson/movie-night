@@ -11,6 +11,26 @@ single native module that provably does not ship.
 
 ---
 
+## 2026-12-27 — `qr` 0.7.2 added
+
+**Approved.** It draws the QR code that brings the second phone into an evening on two phones.
+
+| Check | Result |
+|---|---|
+| Repository | `paulmillr/qr`, not archived, last commit 2026-12-08, 5 open issues |
+| Release | 0.7.2, published 2026-09-28 with npm provenance |
+| Licence | MIT OR Apache-2.0 |
+| Dependencies | none |
+| Advisories | none in OSV |
+
+**Alternatives considered.** `uqr` 0.1.3 is maintained, but less recently: one release since 2023.
+`lean-qr` 2.7.4 was the other candidate.
+
+**Writing our own was rejected.** An encoder that is subtly wrong still draws a plausible square, and it
+fails only on some phones, so our tests would be unlikely to show it.
+
+---
+
 ## 2026-12-22 refresh — current state
 
 Four and a half months after the review below, `npm audit` reported **34 advisories (4 critical, 12 high)**.

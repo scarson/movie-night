@@ -119,6 +119,17 @@ CREATE INDEX idx_movie_sessions_group ON movie_sessions(group_id);
 npx wrangler d1 execute movie-night-db --remote --file=migrations/0005_solo_group_cascade_index.sql
 ```
 
+- [ ] `0006_guest_evenings.sql` — adds the tables for evenings on two phones
+      (`guest_evenings`, `guest_seats`, `guest_usage`). Apply it **before** the
+      deploy that needs it: without it every guest evening request fails, the
+      hourly sweep fails, and so does deleting an account, which also updates
+      `guest_seats`. It changes no existing table. Re-applying it fails on
+      `table guest_evenings already exists` and changes nothing.
+
+```bash
+npx wrangler d1 execute movie-night-db --remote --file=migrations/0006_guest_evenings.sql
+```
+
 ### The local database
 
 `npm run migrate:local` applies every file in `migrations/` in filename order,
@@ -164,6 +175,10 @@ npx wrangler secret put TMDB_API_TOKEN
 Optional: `MONTHLY_MATCH_LIMIT` (defaults are in `src/lib/matching.ts`) caps
 Anthropic spend by rejecting matches past a monthly count.
 
+Optional: `GUEST_EVENINGS_PER_HOUR` caps the evenings on two phones that the
+whole app may start in an hour. The default is 300 and `0` switches the feature
+off. See §Guest evenings.
+
 For local preview, create `.dev.vars` (gitignored) with the same keys as
 `KEY=value` lines.
 
@@ -191,19 +206,61 @@ dashboard → Workers & Pages → movie-night → Settings → Domains & Routes)
 Cloudflare provisions the certificate. Do this before the first real sign-in so
 the OAuth redirect URI matches from the start.
 
+## Guest evenings
+
+Two people can choose a film on two phones without signing in. What a stranger
+could cost us, and what bounds it, is in `docs/security/abuse-surface.md`
+§Guest evenings. The settings:
+
+| Setting | Where | Value |
+|---|---|---|
+| `GUEST_EVENINGS_PER_HOUR` | Worker environment, optional | Evenings the whole app may start in an hour. Default 300; `0` switches the feature off |
+| `GUEST_START_LIMIT`, `GUEST_JOIN_LIMIT`, `GUEST_READ_LIMIT` | `ratelimits` in `wrangler.jsonc`; nothing to create in the dashboard | 10, 20 and 900 requests a minute per address. `worker.ts` calls them on every guest API request, so a missing one fails those requests |
+| Hourly sweep | `triggers.crons` in `wrangler.jsonc`, `30 * * * *` | Deletes expired evenings nobody kept, beside the weekly `0 9 * * 1` refresh |
+
+**To switch the feature off without a deploy of new code:**
+
+```bash
+npx wrangler secret put GUEST_EVENINGS_PER_HOUR    # enter 0
+```
+
+This makes a new version of the Worker and deploys it immediately
+([Secrets](https://developers.cloudflare.com/workers/configuration/secrets/)).
+Evenings already started carry on.
+
+**Open decision for Sam: close the `workers.dev` address.** `wrangler.jsonc` has
+no `routes` and no `workers_dev`, and the default is then `workers_dev: true`, so
+the app is probably also reachable at a `workers.dev` address. That was not
+checked against the live account. The limits above apply there too, because they
+run inside the Worker, but firewall rules on `scarson.io` do not. Recommended:
+set `"workers_dev": false` and `"preview_urls": false` in `wrangler.jsonc`. It
+takes effect on the next deploy, and it is not done. Add the custom domain
+(step 6) first, or the app has no address
+([Wrangler configuration](https://developers.cloudflare.com/workers/wrangler/configuration/)).
+
+**Optional: one free firewall rule.** The Free plan includes one rate limiting
+rule: per IP address, 10-second window, 10-second block. Requests it blocks do
+not start the Worker. It cannot match a hostname or a method on Free, so it
+covers the path on every site under `scarson.io`. If you add it, match the path
+`/api/evening/join`. Do not match `/api/evening`, which is also the address every
+waiting phone polls about once a second. The rule is only useful once
+`workers.dev` is closed
+([Rate limiting rules](https://developers.cloudflare.com/waf/rate-limiting-rules/)).
+
 ## 7. Preflight
 
 ```bash
 npm run preflight -- --remote     # or --local, for a wrangler dev run
 ```
 
-Five checks, each printing what to run when it fails. Exits non-zero if any
+Six checks, each printing what to run when it fails. Exits non-zero if any
 fails, so it can gate a script. It reads secret **names** only and never a value.
 
 | Check | What it reads |
 |---|---|
 | `DB` binding configured | `d1_databases` in `wrangler.jsonc`, including a non-empty `database_id` |
-| cron trigger registered | `triggers.crons` matches the weekly schedule the refresh is sized for, and `worker.ts` still exports `scheduled` |
+| rate limit bindings configured | `ratelimits` in `wrangler.jsonc` declares the three guest limits, each with a `namespace_id` of its own |
+| cron trigger registered | `triggers.crons` holds the weekly refresh and the hourly guest sweep, and `worker.ts` still exports `scheduled` |
 | secrets set | `wrangler secret list` (remote) or the keys in `.dev.vars` plus the environment (local) |
 | migrations applied | every table, column and index the DDL in `migrations/` declares, against `sqlite_master` — including indexes a migration *drops*, which is how an unapplied `0004` is visible at all |
 | titles catalog non-empty | `SELECT COUNT(*) FROM titles` |
@@ -224,8 +281,14 @@ so the config is what registers the trigger. Confirm it landed afterwards — se
 ## 8. Deploy
 
 ```bash
-npm run deploy    # opennextjs-cloudflare build && wrangler deploy
+npm run deploy    # npm run build:worker && wrangler deploy
 ```
+
+`build:worker` builds with OpenNext and then copies the prerendered pages into the
+assets, where the app serves them from. Do not replace it with
+`opennextjs-cloudflare build` alone: the pages would still work, but overlapping
+requests could receive each other's query string (PLAT-7 in
+`docs/pitfalls/implementation-pitfalls.md`, on static pages without a page cache).
 
 CI (`.github/workflows/ci.yml`) runs type-check, lint, test, and build on pushes
 to `dev` and `main`; deployment is manual via this command.
@@ -326,7 +389,9 @@ logEvent("provider_auth_failed", { status: err.status }, console.error);
 | `logout_failed` | `src/app/api/auth/logout/route.ts` | `message` | D1 failed during a sign-out: the browser's cookies were cleared, the stored session may still be live. |
 | `profile_titles_unavailable` | `src/app/api/user/profile/route.ts` | `skipped`, `statuses` (distinct TMDB statuses), `message` (first failure with no status) | A profile save answered 200 but dropped titles it could not fetch. `401` in `statuses` means the TMDB token. |
 | `scrub_after_deletion_failed` | `src/lib/account.ts` | `error`, `session_count` | An account was deleted, but the last pass over its shared evenings failed. A round stored in the moment of the deletion may still name the person. |
-| `cron_started` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time` | The schedule fired. With no following `cron_refresh` or `cron_failed`, the run died mid-flight — that is the only way to tell it apart from a trigger that was never registered. |
+| `guest_evenings_full` | `src/app/api/evening/route.ts` | `per_hour` | Someone was refused an evening because the hour's allowance is used up, or because it is set to 0. Many of these mean a flood, or an allowance that is too low. |
+| `guest_sweep` | `src/lib/cron-handler.ts` | `deleted` | The hourly sweep finished, and how many expired evenings it deleted. 0 is normal. |
+| `cron_started` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time` | The schedule fired. With no following `cron_refresh`, `guest_sweep` or `cron_failed`, the run died mid-flight — that is the only way to tell it apart from a trigger that was never registered. |
 | `cron_refresh` | `src/lib/cron-handler.ts` | `refreshed`, `fetch_errors`, `write_errors`, `failed_tmdb_ids` (up to 10, omitted when clean) | The weekly run completed. The named ids separate "these titles are gone upstream" from "TMDB is down". |
 | `cron_failed` | `src/lib/cron-handler.ts` | `cron`, `scheduled_time`, `message` | The run threw and was rethrown, so Cloudflare's cron metrics record it as failed. |
 
@@ -354,18 +419,20 @@ npm run smoke                              # defaults to https://movienight.scar
 npm run smoke -- http://127.0.0.1:8787     # or any other origin
 ```
 
-It checks four things and exits non-zero on any failure:
+It checks five things and exits non-zero on any failure:
 
 1. **`GET /` returns 200 and HTML.** A 500 here means watch `npx wrangler tail`
    and reload.
 2. **`GET /` carries the four security headers `next.config.ts` sets.** Missing
    ones mean `worker.ts` has stopped handing requests to OpenNext's generated
    worker, whose routing step is what adds them.
-3. **`GET /api/auth/me` with no cookie returns `401 {"error":"Unauthorized"}`.**
+3. **`GET /` came from the page cache.** If not, the Worker was built without
+   `npm run build:worker`. Rebuild and deploy again.
+4. **`GET /api/auth/me` with no cookie returns `401 {"error":"Unauthorized"}`.**
    A 200 means the gate is open — do not share the URL. A 500 is what a schema
    behind the code looks like from outside, because `authenticateRequest` runs
    ahead of each route's own error handling; run the preflight.
-4. **A content-hashed `/_next/static/*` asset, discovered from the HTML the site
+5. **A content-hashed `/_next/static/*` asset, discovered from the HTML the site
    just served, carries `Cache-Control: … immutable`.** Record the value it
    prints. `public/_headers` sets this, and the `max-age=0, must-revalidate` it
    corrects has only ever been observed under `wrangler dev` — if production was
@@ -379,11 +446,12 @@ Then, by hand:
    'none'`. If that is missing, so are the other headers in `next.config.ts`:
    OpenNext applies them in the routing step `worker.ts` has to go through, and
    no unit test can see that.
-2. **The cron trigger is live.** Cloudflare dashboard → the Worker → Triggers
-   shows `0 9 * * 1`. Trigger changes take up to 15 minutes to propagate. There
-   is no way to force a scheduled run in production; the first real evidence is
-   a `cron_started` line the following Monday, so put a note in the calendar to
-   check for it. (Locally, `npx wrangler dev --test-scheduled` plus
+2. **The cron triggers are live.** Cloudflare dashboard → the Worker → Triggers
+   shows `0 9 * * 1` and `30 * * * *`. Trigger changes take up to 15 minutes to
+   propagate. There is no way to force a scheduled run in production. The hourly
+   one gives the first evidence: a `guest_sweep` line soon after the next half
+   hour. The weekly one logs `cron_refresh` the following Monday, so put a note
+   in the calendar to check for it. (Locally, `npx wrangler dev --test-scheduled` plus
    `curl "http://127.0.0.1:8787/cdn-cgi/handler/scheduled?cron=0+9+*+*+1"`
    exercises the same handler — verified working on 2026-08-01.)
 3. **Sign in with Google.** Lands on `/tonight`. A `redirect_uri_mismatch` here

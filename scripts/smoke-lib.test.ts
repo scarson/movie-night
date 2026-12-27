@@ -6,6 +6,7 @@ import {
   extractHashedAssetPath,
   landingCheck,
   securityHeadersCheck,
+  storedPageCheck,
   unauthenticatedApiCheck,
 } from "./smoke-lib";
 import nextConfig from "../next.config";
@@ -13,7 +14,7 @@ import nextConfig from "../next.config";
 describe("securityHeadersCheck", () => {
   it("passes on exactly the headers next.config.ts sets", async () => {
     const [{ headers }] = await nextConfig.headers!();
-    const served = new Headers(headers.map(({ key, value }) => [key, value]));
+    const served = new Headers(headers.map(({ key, value }): [string, string] => [key, value]));
 
     expect(securityHeadersCheck(served, "/").ok).toBe(true);
   });
@@ -21,12 +22,24 @@ describe("securityHeadersCheck", () => {
   it("names every header that is missing", async () => {
     const [{ headers }] = await nextConfig.headers!();
     for (const { key } of headers) {
-      const served = new Headers(headers.filter((h) => h.key !== key).map((h) => [h.key, h.value]));
+      const served = new Headers(headers.filter((h) => h.key !== key).map((h): [string, string] => [h.key, h.value]));
       const result = securityHeadersCheck(served, "/");
 
       expect(result.ok).toBe(false);
       expect(result.detail).toContain(key);
     }
+  });
+});
+
+describe("storedPageCheck", () => {
+  it("passes when the page came from the cache the build filled", () => {
+    expect(storedPageCheck("HIT", "/").ok).toBe(true);
+  });
+
+  it.each(["MISS", null])("fails on %o, and says how to fill the cache", (header) => {
+    const result = storedPageCheck(header, "/");
+    expect(result.ok).toBe(false);
+    expect(result.remedy).toContain("npm run build:worker");
   });
 });
 

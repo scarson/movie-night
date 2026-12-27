@@ -66,6 +66,23 @@ export function securityHeadersCheck(headers: Headers, path: string): CheckResul
 }
 
 /**
+ * A static page has to come from the cache that `npm run build:worker` fills. If that
+ * step was skipped Next renders the page on each request instead, and requests that
+ * overlap can receive a page made for another visitor, query string included.
+ */
+export function storedPageCheck(header: string | null, path: string): CheckResult {
+  const name = "static pages are served as built";
+  return header === "HIT"
+    ? { name, ok: true, detail: `GET ${path} came from the page cache` }
+    : {
+        name,
+        ok: false,
+        detail: `GET ${path} answered x-nextjs-cache: ${header ?? "nothing"}, expected HIT`,
+        remedy: "Rebuild with npm run build:worker, which also fills the page cache, then deploy again.",
+      };
+}
+
+/**
  * The negative control from `dev/reports/2026-08-01-e2e-smoke-verification.md`:
  * an unauthenticated `/api/auth/me` must refuse. A 200 means the gate is open; a
  * 500 is what a route whose D1 schema is behind the code looks like from outside,

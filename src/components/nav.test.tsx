@@ -2,8 +2,12 @@
 // ABOUTME: Tests for the top nav — signed-out sign-in link, signed-in user menu.
 // ABOUTME: Auth state comes from AuthProvider with fetch stubbed at the network boundary.
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { act, render, screen, fireEvent } from "@testing-library/react";
 import { AuthProvider } from "@/components/auth-provider";
+
+let pathname = "/";
+vi.mock("next/navigation", () => ({ usePathname: () => pathname }));
+
 import { Nav } from "@/components/nav";
 
 function stubMe(response: { status: number; body: unknown }) {
@@ -21,11 +25,37 @@ function stubMe(response: { status: number; body: unknown }) {
 }
 
 afterEach(() => {
+  pathname = "/";
   vi.unstubAllGlobals();
 });
 
 describe("Nav", () => {
   it("shows a sign-in link when signed out", async () => {
+    stubMe({ status: 401, body: { error: "Unauthorized" } });
+    render(
+      <AuthProvider>
+        <Nav />
+      </AuthProvider>
+    );
+    expect(await screen.findByText("Sign in")).toBeDefined();
+  });
+
+  it.each(["/evening", "/join"])("does not offer sign-in on %s, before the film", async (path) => {
+    pathname = path;
+    const fetchStub = stubMe({ status: 401, body: { error: "Unauthorized" } });
+    render(
+      <AuthProvider>
+        <Nav />
+      </AuthProvider>
+    );
+    await vi.waitFor(() => expect(fetchStub).toHaveResolved());
+    await act(async () => {});
+    expect(screen.queryByText("Sign in")).toBeNull();
+    expect(screen.getByRole("link", { name: "Movie Night" })).toBeDefined();
+  });
+
+  it("still offers sign-in on /evenings, which needs an account", async () => {
+    pathname = "/evenings";
     stubMe({ status: 401, body: { error: "Unauthorized" } });
     render(
       <AuthProvider>
@@ -77,7 +107,7 @@ describe("Nav", () => {
     expect(fetchStub).toHaveBeenCalledTimes(1);
   });
 
-  it("opens the user menu with Profile and Sign out entries", async () => {
+  it("opens the user menu with Profile, Kept evenings and Sign out entries", async () => {
     stubMe({
       status: 200,
       body: {
@@ -95,6 +125,7 @@ describe("Nav", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Alice Chen/ }));
     const profile = screen.getByRole("menuitem", { name: "Profile" });
     expect(profile.getAttribute("href")).toBe("/profile");
+    expect(screen.getByRole("menuitem", { name: "Kept evenings" }).getAttribute("href")).toBe("/evenings");
     expect(screen.getByRole("menuitem", { name: "Sign out" })).toBeDefined();
   });
 

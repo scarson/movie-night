@@ -311,6 +311,9 @@ describe("profile settings", () => {
     expect(explanation).not.toMatch(/your profile, your groups/i);
     // Theirs goes too, so the person deleting should know before they do it.
     expect(explanation).toMatch(/feedback typed on the picks .* whoever typed it/i);
+    // True whether or not the other person kept the evening too.
+    expect(explanation).toMatch(/evenings you kept from two phones leave your account/i);
+    expect(explanation).toMatch(/doesn't take them away from the other person/i);
   });
 
   it("gives the confirmation field the same thumb-sized target as every other input", async () => {

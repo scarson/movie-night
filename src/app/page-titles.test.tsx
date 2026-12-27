@@ -12,6 +12,9 @@ vi.mock("next/font/google", () => ({
 vi.mock("next/font/local", () => ({
   default: () => ({ variable: "--font-satoshi", className: "font-satoshi" }),
 }));
+vi.mock("next/headers", () => ({
+  headers: async () => new Headers({ host: "movienight.scarson.io" }),
+}));
 
 interface SegmentLayout {
   metadata: Metadata;
@@ -25,6 +28,9 @@ const SEGMENT_TITLES: [string, string, () => Promise<SegmentLayout>][] = [
   ["ritual", "The full ritual", () => import("@/app/ritual/layout")],
   ["groups", "Groups", () => import("@/app/groups/layout")],
   ["groups/join/[code]", "Join a group", () => import("@/app/groups/join/[code]/layout")],
+  ["evening", "Your evening", () => import("@/app/evening/layout")],
+  ["join", "Join an evening", () => import("@/app/join/layout")],
+  ["evenings", "Kept evenings", () => import("@/app/evenings/layout")],
   ["profile", "Profile", () => import("@/app/profile/layout")],
   ["results/[sessionId]", "Tonight's picks", () => import("@/app/results/[sessionId]/layout")],
 ];
@@ -72,8 +78,20 @@ describe("2.4.2 Page Titled", () => {
   );
 
   it("titles are all distinct", () => {
-    const titles = SEGMENT_TITLES.map(([, t]) => t).concat("Privacy", "Movie Night");
+    const titles = SEGMENT_TITLES.map(([, t]) => t).concat("Privacy", "Your turn", "Movie Night");
     expect(new Set(titles).size).toBe(titles.length);
+  });
+
+  it.each([
+    ["evening", () => import("@/app/evening/layout")],
+    ["join", () => import("@/app/join/layout")],
+  ])("/%s, which belongs to two phones, stays out of search results", async (_segment, loadLayout) => {
+    expect((await loadLayout()).metadata.robots).toEqual({ index: false });
+  });
+
+  it("a card with no film on it is titled for the person who opened it", async () => {
+    const { generateMetadata } = await import("@/app/card/page");
+    expect((await generateMetadata({ searchParams: Promise.resolve({}) })).title).toBe("Your turn");
   });
 
   it("privacy names only its surface, letting the template add the suffix", async () => {

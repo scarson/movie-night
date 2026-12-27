@@ -1,0 +1,28 @@
+{
+  "name": "movie-night-blind-tests",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "selftest": "node --import tsx --test --test-reporter=spec selftest/*.test.ts",
+    "evenings": "tsx src/run.ts",
+    "flood": "tsx src/flood.ts",
+    "a11y": "tsx src/a11y.ts",
+    "fake-app": "tsx selftest/fake-app.ts"
+  },
+  "dependencies": {
+    "@types/node": "26.6.12",
+    "@types/pngjs": "6.0.5",
+    "axe-core": "4.14.1",
+    "jsqr": "1.4.0",
+    "playwright": "1.59.1",
+    "pngjs": "7.0.0",
+    "qr": "0.7.2",
+    "tsx": "4.23.16",
+    "typescript": "7.1.2",
+    "yaml": "2.9.1"
+  }
+}

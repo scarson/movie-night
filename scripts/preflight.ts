@@ -14,11 +14,13 @@ import {
   migrationCheck,
   migrationExpectations,
   parseJsonc,
+  rateLimitCheck,
   secretCheck,
   stripAnsi,
   unmetExpectations,
   type CheckResult,
   type D1BindingConfig,
+  type RateLimitBindingConfig,
   type SchemaSnapshot,
   type Target,
 } from "./preflight-lib";
@@ -34,12 +36,16 @@ const REQUIRED_SECRETS = [
 
 const D1_BINDING = "DB";
 
-/** The weekly refresh is sized for this cadence — see src/lib/cron-handler.ts. */
-const EXPECTED_CRONS = ["0 9 * * 1"];
+/** The weekly refresh, sized for that cadence, and the hourly guest sweep: see src/lib/cron-handler.ts. */
+const EXPECTED_CRONS = ["0 9 * * 1", "30 * * * *"];
+
+/** What src/lib/guest-traffic.ts reads. Their limits are set in wrangler.jsonc. */
+const RATE_LIMIT_BINDINGS = ["GUEST_START_LIMIT", "GUEST_JOIN_LIMIT", "GUEST_READ_LIMIT"];
 
 interface WranglerConfig {
   triggers?: { crons?: string[] };
   d1_databases?: D1BindingConfig[];
+  ratelimits?: RateLimitBindingConfig[];
 }
 
 function parseArgs(argv: string[]): Target {
@@ -52,8 +58,10 @@ function parseArgs(argv: string[]): Target {
   return local ? "local" : "remote";
 }
 
+/** Runs the installed wrangler with this Node: Windows cannot spawn npx, which is a .cmd file there. */
 function runWrangler(args: string[]): { ok: boolean; stdout: string; stderr: string } {
-  const result = spawnSync("npx", ["wrangler", ...args], { encoding: "utf-8" });
+  const wrangler = resolve(process.cwd(), "node_modules/wrangler/bin/wrangler.js");
+  const result = spawnSync(process.execPath, [wrangler, ...args], { encoding: "utf-8" });
   return {
     ok: result.status === 0,
     stdout: result.stdout ?? "",
@@ -148,6 +156,7 @@ function main(): void {
   const results: CheckResult[] = [];
 
   results.push(bindingCheck(config.d1_databases ?? [], D1_BINDING));
+  results.push(rateLimitCheck(config.ratelimits ?? [], RATE_LIMIT_BINDINGS));
   results.push(cronCheck(config.triggers?.crons ?? [], EXPECTED_CRONS, /\bscheduled\s*\(/.test(workerSource)));
 
   const secrets = presentSecretNames(target);

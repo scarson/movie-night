@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Movie Night on two phones</title>
+<meta name="claude:search" content="A playable preview of Movie Night's evening on two phones: two phone screens side by side, where one starts, the other scans, both answer four questions and the same film appears on both. Also shows two versions of the share card and the decisions still open. Dark, cinematic look. A prototype or demo.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,100..900;1,9..144,100..900&amp;display=swap">
+<link rel="stylesheet" href="./play.css">
+</head>
+<body>
+<div class="page">
+  <h1>Movie Night on two phones</h1>
+  <p>Play both phones yourself further down. First, what I need from you, Sam.
+  The code is in <a href="https://github.com/scarson/movie-night/pull/60">draft pull request 60</a>.</p>
+
+  <h2>Decisions for you</h2>
+  <ol class="needs">
+    <li>
+      <strong>The card: with a number, or without?</strong>
+      I recommend without. A finer scale would let one person work out the other's answers, so the number can only
+      ever be 1 or 2, and it adds nothing to the sentence already on the card. Your Phase 2 design also rejected
+      scores.
+    </li>
+    <li>
+      <strong>Is the privacy wording right?</strong>
+      The <a href="https://github.com/scarson/movie-night/blob/claude/two-phone-evening/dev/plans/2026-12-27-privacy-draft.md">whole draft is here</a>. It says unclaimed evenings are deleted
+      after 24 hours. It also says something the page never said before: Cloudflare keeps a 30-day restore history
+      of the database, so nothing erased is gone at once. That applies to every account deletion too.
+    </li>
+    <li>
+      <strong>Are you happy with how much the film gives away?</strong>
+      Neither phone is ever sent the other person's answers, but any joint choice hints at them. Someone with the
+      source code who worked out the exact odds could be over 95% sure of one answer in about half of evenings.
+      The line on where you differ is the plainest hint: in one case it makes a guess right 87% of the time. I
+      recommend keeping it, because it is what makes the card worth sending.
+    </li>
+    <li>
+      <strong>Can we turn off database traces?</strong>
+      Cloudflare doesn't say whether they record the values in a query, which here would be codes and answers.
+      I recommend turning them off.
+    </li>
+    <li>
+      <strong>Can we close the workers.dev address?</strong>
+      Firewall rules on scarson.io don't cover it. I recommend closing it once the custom domain works.
+    </li>
+    <li>
+      <strong>Should people be able to remove one kept evening?</strong>
+      Today the only way is to delete the account. I recommend adding a remove button before launch.
+    </li>
+    <li>
+      <strong>Is a lockout during a flood acceptable at launch?</strong>
+      Someone with thousands of addresses can use up the hour's 300 evenings, and real couples are then refused until
+      the next hour. Database writes stay bounded; request charges
+      do not, as with any public page. I recommend launching like this and adding Cloudflare's human check
+      (Turnstile) if the logs show it happening.
+    </li>
+    <li>
+      <strong>May I apply the migration and deploy, when you're ready?</strong>
+      Nothing is deployed, and no real database has been touched.
+    </li>
+  </ol>
+
+  <h2>The card, both ways</h2>
+  <div id="cards"></div>
+
+  <h2>Play both phones</h2>
+  <p>
+    These are the app's real screens and rules, on a database inside this page. Only Google sign-in and the camera
+    are pretend. The film picker is a placeholder: it follows simple rules over 220 films and knows nothing about
+    your taste.
+  </p>
+  <div id="phones"></div>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/sql.js/1.13.0/sql-asm.min.js"></script>
+<script src="./play.js"></script>
+</body>
+</html>

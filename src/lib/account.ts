@@ -231,6 +231,13 @@ export async function deleteAccount(
     db.prepare(
       `DELETE FROM rate_limit_log WHERE key = ? AND scope IN (${scopes.map(() => "?").join(", ")})`
     ).bind(userId, ...scopes),
+    // Lets go of the evenings they kept. No key hashes to this value, so their
+    // phone cannot read or keep the evening again. The other seat is not
+    // touched, and the hourly sweep deletes the evening once nobody keeps it.
+    db.prepare(
+      `UPDATE guest_seats SET user_id = NULL, key_hash = 'deleted-' || lower(hex(randomblob(16)))
+       WHERE user_id = ?`
+    ).bind(userId),
     db.prepare("DELETE FROM users WHERE id = ?").bind(userId),
   ]);
 

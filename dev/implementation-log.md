@@ -4039,3 +4039,95 @@ in the reports it lists. What was built, by area:
 - A tie-break test seeded in the convenient order passes without the fix.
 
 **Not verified:** live model behaviour, a real Google sign-in, a screen reader, production D1.
+
+## Two phones, no sign-up (2026-12-27)
+
+Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 59) at `3bcde99`. The design is
+`dev/plans/2026-12-27-two-phone-evening.md`; the Cloudflare facts behind it, with sources, are in
+`dev/research/2026-12-27-guest-evening-cloudflare-facts.md`. One entry per commit follows.
+
+- **Source-scan tests on Windows.** Six guards compared repo paths with `/` and failed on Windows on unmodified
+  code. They now normalise the separator.
+- **Guest evenings in D1** (`src/lib/guest-evenings.ts`, migration `0006`). Each rule is a condition inside the
+  write: the hourly allowance, the two seats, the first set of answers, the single film. The answers are erased
+  in the transaction that stores the film. Gotcha: `meta.changes` on a DELETE includes rows removed by a cascade,
+  so the sweep counts `RETURNING` rows instead.
+- **`qr` 0.7.2 added.** `npm install` on Windows with npm 11.4 also removed every `libc` field from the lockfile.
+  Those fields tell a Linux install which native binary to fetch, so the lockfile was restored and only the `qr`
+  entries were added. `npm ci --dry-run` accepts it.
+- **Edge limits and the hourly sweep.** `worker.ts` checks Cloudflare's rate limiting binding before Next runs.
+  `runScheduled` used to run the TMDB refresh whatever schedule fired, so the hourly schedule needed its own
+  branch. Gotcha: adding a file that imports `node:fs` early in the program order changed which `Headers` type
+  won, and two untyped header pairs in `scripts/smoke-lib.test.ts` stopped compiling.
+- **Repeats are free.** Leaving or keeping twice used to rewrite the same rows, so one held cookie could write
+  without limit, outside the hourly allowance. A test now counts rows written by every repeated call. Found by
+  the builder writing the abuse document.
+- **The guest API** (`src/app/api/evening/**`). The phone makes its key before it calls, so a repeated start or
+  join returns the same seat. Refusals carry a code, never a reason that separates wrong, expired and full.
+- **The guest film list** (`src/config/guest-films.json`, 220 films, from Wikidata facts only). It is built by
+  `scripts/guest-films.mts`; `dev/research/2026-12-27-guest-film-list.md` has the query, the licence and the known
+  weaknesses. Tone and pace come from genres, so they are crude. Gotcha: excluding a film promotes the next most
+  famous one, so read the diff after every rebuild. 32 films are excluded by hand, each with its reason in the code.
+- **Account deletion covers kept evenings.** Deleting an account clears the seat's account and replaces its key
+  hash, so that phone cannot reopen or keep the evening. The other seat is untouched, and the hourly sweep removes
+  the evening once nobody keeps it. The privacy page wording is a draft for Sam to approve, with the open points in
+  `dev/plans/2026-12-27-privacy-draft.md`. Migration `0006` must be applied before the deploy, or deletion fails.
+- **Preflight checks the rate limit bindings and both schedules.** It also runs the installed wrangler with Node,
+  because Windows cannot spawn `npx`. `docs/security/abuse-surface.md` has the worst-case cost of guest traffic:
+  database writes are bounded by the hourly allowance, and request charges are not bounded in total.
+- **The guest picker** (`src/lib/film-picker.ts`). A placeholder: hand-written rules over Wikidata facts, and nobody
+  has judged its picks. Drawing evenly from the ten best films let the film and the gap line prove one of the other
+  person's answers in 40% of evenings, so every film the vetoes allow now keeps some chance. The three films can
+  still make an answer very likely. `dev/research/2026-12-27-guest-picker.md` has the measurements, and why the only
+  safe "how far apart" number has two values. `src/lib/guest-films.ts` is server only, and a test walks the client
+  imports to prove it.
+- **The shared card** (`src/components/evening-card.tsx`, `share-card.tsx`). Its link holds a film id and the gap, so
+  no evening has to be stored for it. The picture is drawn before the tap, because a phone opens its share sheet only
+  straight after one, and the link travels in the share text because some apps drop a separate address when a file is
+  attached. The app shows the version without a number; `dev/reports/screenshots/2026-12-27-card-*.png` has both.
+  Not tested: real share sheets on iOS and Android.
+- **The play page** (`dev/play/`). Two phones side by side in one private page, running the app's own screens,
+  `guest-evenings.ts` and migration on a database in the page (sql.js from cdnjs). Only navigation, sign-in and the
+  camera are stand-ins. Build it with `npx vite build --config dev/play/vite.config.mts` and publish `dev/play/dist`.
+  It raises Tailwind's wide breakpoints, because `sm:` answers to the browser's width and not the phone frame's.
+- **Staying in step on the phone** (`src/hooks/use-evening.ts`, `src/lib/evening-client.ts`). Polling, sleep and wake,
+  resending the answers, and the shared moment for the film. Answers wait in sessionStorage until the server has all
+  four, so a refresh in the middle keeps them. Every retry of a start or join reuses its key, so a lost reply does not
+  lose the seat.
+- **The evening's screens** (`src/components/evening/`, `/evening`, `/join`, and the start on the landing page). Taps
+  in a question's first 350 ms are ignored, so a double tap cannot answer the next one. The code is removed from the
+  address bar on arrival. The TMDB preconnect moved out of the root layout to the four routes that show posters, so a
+  guest evening never contacts TMDB.
+- **Where a card leads, and where kept evenings live** (`/card`, `/evenings`). `/card` is built from the link alone and
+  starts a new evening in one tap. `/evenings` lists what an account kept, and gives signed-in people the two-phone
+  start, because the landing page sends them to `/tonight`.
+- **A code's last moment.** A phone told that its code ran out stops asking, but a join that arrived in time could
+  still be stored just after, leaving the second person waiting for nobody. The first phone now waits five more
+  seconds before it is told. Found by an independent review. A new test also proves the picker always has a third film
+  to offer, for every two it could draw first; without one an evening would never finish.
+- **Requests from the evening's buttons take turns.** Tapping "Keep" and then "Start another" on a slow connection left
+  the second button on "Starting…" until a reload, because `null` meant both "the screen has gone" and "another request
+  is open". A second request now waits for the first. Focus also moves to the heading when the control that held it
+  disappears, and "This evening has been kept" no longer claims it is in the account signed in now.
+- **A typed code costs six taps, not seven.** Found by the goal-based tests. `/join` puts the cursor in the field, and
+  the join is sent at the sixth character. The page says so beforehand, which WCAG 3.2.2 (no surprise changes on input)
+  requires. Focus alone was not enough, because an iPhone may not raise its keyboard without a tap on the field.
+- **Two leftovers from the accessibility check.** "Sign in" in the header was 42.8 px wide against the design's 44, and
+  no tool could judge text over the starfield's gradient. A test now computes that contrast at the brightest point:
+  ash is the lowest, at 5.03:1.
+- **Static pages come from a cache now.** The large two-browser run found that overlapping requests for one page could
+  carry each other's query string, on pages that were there before this work too (`/quick?group=`). With no cache
+  configured, Next rendered each static page on every request and shared overlapping renders. The pages are now served
+  as built. Gotcha: `opennextjs-cloudflare build` does not fill that cache, so `npm run build:worker` does both, and
+  `npm run smoke` checks it.
+- **Calls from other sites are refused.** The flood test started 40 evenings as if from another website. A page anywhere
+  could have spent the hour's allowance through its visitors' browsers. `src/lib/guest-traffic.ts` now refuses a guest
+  call whose `Sec-Fetch-Site` header names another site. The rest of the flood is in `docs/security/abuse-surface.md`
+  §The accepted trade: writes stayed inside the hourly allowance, and real couples were locked out until it renewed.
+- **The independent two-browser tests** (`e2e/`). Written from the goal alone by an agent that did not see the code, in
+  a package of their own so the app gains no dependency. On `1a321fa` they played 2,234 evenings: 2,041 reached a film
+  and both phones always showed the same one; 17 evenings failed, 10 from the robot or its comparisons and 7 from the
+  page cache fault above. `e2e/README.md` says how to run them and what they do not cover.
+- **Final build, `0fd00e8`:** 633 more two-browser evenings, 574 reaching a film, all matching, none stuck. The 3
+  failures came from counting how often each phone loaded the same static page. Two "database is locked" errors
+  appeared only while the tests wrote to the database file themselves; 120 evenings without that had none.

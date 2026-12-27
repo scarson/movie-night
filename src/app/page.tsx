@@ -1,25 +1,16 @@
-// ABOUTME: Landing page — editorial hook, miniature taste-map vignette, Google sign-in CTA.
+// ABOUTME: Landing page — editorial hook, "Start on two phones", taste-map vignette, Google sign-in.
 // ABOUTME: Signed-in visitors are redirected to /tonight; signed-out visitors see the pitch.
 "use client";
 
 import { Suspense, useEffect } from "react";
+import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/hooks/use-auth";
 import { landingNotice } from "@/lib/landing-notice";
-import { primaryControlClasses } from "@/components/control-classes";
-
-const STARFIELD = {
-  backgroundImage: [
-    "radial-gradient(ellipse 60% 40% at 70% 0%, var(--amber-glow), transparent 70%)",
-    "radial-gradient(1px 1px at 12% 18%, rgba(245, 240, 232, 0.28), transparent 100%)",
-    "radial-gradient(1px 1px at 34% 62%, rgba(245, 240, 232, 0.16), transparent 100%)",
-    "radial-gradient(1.5px 1.5px at 58% 31%, rgba(245, 240, 232, 0.22), transparent 100%)",
-    "radial-gradient(1px 1px at 79% 74%, rgba(245, 240, 232, 0.18), transparent 100%)",
-    "radial-gradient(1px 1px at 91% 12%, rgba(245, 240, 232, 0.24), transparent 100%)",
-    "radial-gradient(1.5px 1.5px at 22% 88%, rgba(245, 240, 232, 0.14), transparent 100%)",
-    "radial-gradient(1px 1px at 47% 8%, rgba(245, 240, 232, 0.2), transparent 100%)",
-  ].join(", "),
-};
+import { secondaryButtonClasses } from "@/components/control-classes";
+import { StartEvening } from "@/components/evening/start-evening";
+import { Starfield } from "@/components/starfield";
+import { useEveningHint } from "@/hooks/use-evening-hint";
 
 /** Its own component because useSearchParams needs a Suspense boundary to keep the page static. */
 function Notice() {
@@ -40,6 +31,7 @@ function Notice() {
 export default function Home() {
   const { user, loading, signIn } = useAuth();
   const router = useRouter();
+  const hasEvening = useEveningHint();
 
   useEffect(() => {
     if (!loading && user) {
@@ -49,7 +41,7 @@ export default function Home() {
 
   return (
     <div className="relative overflow-hidden">
-      <div aria-hidden="true" className="absolute inset-0" style={STARFIELD} />
+      <Starfield />
       <main id="main" tabIndex={-1} className="relative mx-auto w-full max-w-[680px] px-md pb-4xl pt-3xl">
         <Suspense fallback={null}>
           <Notice />
@@ -62,9 +54,32 @@ export default function Home() {
           mood, and finds the film in the middle.
         </p>
 
+        <div className="mt-xl animate-rise-fade [animation-delay:160ms]">
+          <StartEvening />
+          <p className="mt-md max-w-[42ch] text-sm text-ash">
+            Four questions each, then one film on both screens. No sign-up.
+          </p>
+          <div className="mt-xs flex flex-wrap gap-x-lg">
+            <Link
+              href="/join"
+              className="inline-flex min-h-11 items-center text-base font-medium text-amber hover:text-warm-white"
+            >
+              Have a code?
+            </Link>
+            {hasEvening && (
+              <Link
+                href="/evening"
+                className="inline-flex min-h-11 items-center text-base font-medium text-amber hover:text-warm-white"
+              >
+                Back to your evening
+              </Link>
+            )}
+          </div>
+        </div>
+
         <section
           aria-label="A taste map, in miniature"
-          className="mt-3xl animate-rise-fade border-y border-slate py-xl [animation-delay:160ms]"
+          className="mt-2xl animate-rise-fade border-y border-slate py-xl [animation-delay:240ms]"
         >
           <p className="font-display text-base italic text-ash">
             A taste map, in miniature
@@ -93,18 +108,19 @@ export default function Home() {
           </div>
         </section>
 
-        <div className="mt-2xl animate-rise-fade [animation-delay:240ms]">
+        <div className="mt-xl animate-rise-fade [animation-delay:320ms]">
+          <p className="mb-md max-w-[42ch] text-base text-cream">
+            Or sign in for the two-minute ritual: saved profiles, tonight&apos;s
+            mood, and a shortlist you can both live with — before the
+            popcorn&apos;s done.
+          </p>
           <button
             type="button"
             onClick={() => signIn("/tonight")}
-            className={`inline-flex min-h-12 items-center px-xl text-base font-semibold ${primaryControlClasses}`}
+            className={secondaryButtonClasses}
           >
             Sign in with Google
           </button>
-          <p className="mt-md max-w-[42ch] text-sm text-ash">
-            A two-minute ritual: saved profiles, tonight&apos;s mood, and a
-            shortlist you can both live with — before the popcorn&apos;s done.
-          </p>
         </div>
       </main>
     </div>

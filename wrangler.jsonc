@@ -10,7 +10,16 @@
     "logs": { "invocation_logs": true, "head_sampling_rate": 1 },
     "traces": { "enabled": true }
   },
-  "triggers": { "crons": ["0 9 * * 1"] },
+  // Weekly TMDB refresh; hourly sweep of expired guest evenings.
+  "triggers": { "crons": ["0 9 * * 1", "30 * * * *"] },
+  // Guest evenings, per address per minute. Both phones on a sofa share an address,
+  // and so can a whole mobile network, so these stop scripts rather than couples.
+  // An evening asks at most about 135 times a minute, both phones together.
+  "ratelimits": [
+    { "name": "GUEST_START_LIMIT", "namespace_id": "2601", "simple": { "limit": 10, "period": 60 } },
+    { "name": "GUEST_JOIN_LIMIT", "namespace_id": "2602", "simple": { "limit": 20, "period": 60 } },
+    { "name": "GUEST_READ_LIMIT", "namespace_id": "2603", "simple": { "limit": 900, "period": 60 } }
+  ],
   "d1_databases": [
     {
       "binding": "DB",

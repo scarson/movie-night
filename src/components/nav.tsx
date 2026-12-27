@@ -7,6 +7,9 @@ import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/hooks/use-auth";
 
+/** Nobody is asked to sign in before the film, so these two pages do not offer it up here. */
+const GUEST_ROUTES = ["/evening", "/join"];
+
 export function Nav() {
   const { user, loading, failed, signIn, signOut } = useAuth();
   const [menuOpen, setMenuOpen] = useState(false);
@@ -101,6 +104,14 @@ export function Nav() {
                 >
                   Profile
                 </Link>
+                <Link
+                  href="/evenings"
+                  role="menuitem"
+                  onClick={() => setMenuOpen(false)}
+                  className="flex min-h-11 items-center px-md text-sm text-cream hover:bg-slate/50"
+                >
+                  Kept evenings
+                </Link>
                 <button
                   type="button"
                   role="menuitem"
@@ -112,11 +123,11 @@ export function Nav() {
               </div>
             )}
           </div>
-        ) : (
+        ) : GUEST_ROUTES.includes(pathname) ? null : (
           <button
             type="button"
             onClick={() => signIn()}
-            className="flex min-h-11 items-center text-sm font-medium text-amber hover:text-warm-white"
+            className="flex min-h-11 min-w-11 items-center justify-end text-sm font-medium text-amber hover:text-warm-white"
           >
             Sign in
           </button>

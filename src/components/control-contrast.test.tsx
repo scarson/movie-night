@@ -161,14 +161,14 @@ describe("1.4.11 — every remaining slate use is non-interactive", () => {
     "app/quick/page.tsx": 1,
     "app/tonight/page.tsx": 1,
     "app/ritual/page.tsx": 1,
-    "app/privacy/page.tsx": 3, // list bullet markers; list structure carries the meaning
+    "app/privacy/page.tsx": 4, // list bullet markers; list structure carries the meaning
     "app/profile/page.tsx": 1, // section divider
     "app/groups/page.tsx": 5, // 2 panel edges, code display, 2 dividers
     "app/groups/join/[code]/page.tsx": 1, // invite-code display, not a control
     "app/results/[sessionId]/page.tsx": 1, // rail under the tablist; tabs mark themselves in amber
     "components/site-footer.tsx": 1,
     "components/taste-map.tsx": 1,
-    "components/nav.tsx": 3, // menu panel edge + two hover washes
+    "components/nav.tsx": 4, // menu panel edge + three hover washes
     "components/mood-screen.tsx": 2, // panel edge + divider
     "components/refine-panel.tsx": 1, // panel edge
     "components/title-search.tsx": 3, // results panel edge, option divider, hover wash
@@ -190,7 +190,7 @@ describe("1.4.11 — every remaining slate use is non-interactive", () => {
           walk(full);
         } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
           const hits = readFileSync(full, "utf8").match(/-slate\b/g);
-          if (hits) counts[path.relative(SRC, full)] = hits.length;
+          if (hits) counts[path.relative(SRC, full).replaceAll(path.sep, "/")] = hits.length;
         }
       }
     };
@@ -237,7 +237,7 @@ describe("no state is drawn with opacity", () => {
           walk(full);
         } else if (/\.tsx?$/.test(entry.name) && !/\.test\.tsx?$/.test(entry.name)) {
           const hits = readFileSync(full, "utf8").match(/\bopacity-/g);
-          if (hits) counts[path.relative(SRC, full)] = hits.length;
+          if (hits) counts[path.relative(SRC, full).replaceAll(path.sep, "/")] = hits.length;
         }
       }
     };

@@ -1,0 +1,183 @@
+/* ABOUTME: Styles for the play page: the app's own stylesheet, two phone frames, and the page around them. */
+/* ABOUTME: Wide breakpoints are pushed out of reach, so a phone frame on a desktop keeps phone sizes. */
+@import "../../src/app/globals.css";
+
+@theme {
+  --breakpoint-sm: 999rem;
+  --breakpoint-md: 999rem;
+  --breakpoint-lg: 999rem;
+}
+
+@font-face {
+  font-family: "Satoshi";
+  src: url("../../public/fonts/Satoshi-Variable.woff2") format("woff2");
+  font-weight: 300 900;
+  font-display: swap;
+}
+
+:root {
+  --font-fraunces: "Fraunces";
+  --font-satoshi: "Satoshi";
+}
+
+body {
+  overflow-x: clip;
+}
+
+.page {
+  max-width: 836px;
+  margin: 0 auto;
+  padding: 32px 16px 64px;
+}
+.page h1,
+.page > h2 {
+  font-family: var(--font-display);
+  font-weight: 800;
+  color: var(--warm-white);
+  text-wrap: balance;
+}
+.page > h1 {
+  font-size: 2.5rem;
+  line-height: 1.1;
+}
+.page > h2 {
+  font-size: 1.75rem;
+  line-height: 1.2;
+  margin-top: 56px;
+}
+.page > p {
+  max-width: 68ch;
+  margin-top: 12px;
+}
+.needs {
+  max-width: 76ch;
+  margin-top: 20px;
+  padding-left: 24px;
+  list-style: decimal;
+}
+.needs li {
+  margin-top: 16px;
+  padding-left: 4px;
+}
+.needs strong {
+  display: block;
+  color: var(--warm-white);
+  font-size: 1.125rem;
+}
+
+.cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
+  max-width: 760px;
+  gap: 24px;
+  margin-top: 24px;
+}
+.cards figcaption {
+  margin-top: 8px;
+  color: var(--ash);
+}
+
+.result {
+  margin-top: 16px;
+  font-size: 1.25rem;
+  color: var(--warm-white);
+  min-height: 2em;
+}
+.phones {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 390px));
+  gap: 24px;
+  margin-top: 8px;
+}
+.phone-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0 4px 8px;
+}
+.phone-head h3 {
+  font-size: 1.125rem;
+  font-weight: 700;
+  color: var(--warm-white);
+}
+.phone-head p {
+  color: var(--ash);
+  font-variant-numeric: tabular-nums;
+}
+.phone-screen {
+  position: relative;
+  isolation: isolate;
+  height: min(760px, 86svh);
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--slate) transparent;
+  border: 2px solid var(--ash);
+  border-radius: 28px;
+  background: var(--midnight);
+}
+.phone-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.phone-tools button {
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--ash);
+  border-radius: 8px;
+  color: var(--cream);
+}
+.phone-tools button:hover {
+  border-color: var(--cream);
+}
+.phone-tools .scan:enabled {
+  background: var(--amber);
+  border-color: var(--amber);
+  color: var(--midnight);
+  font-weight: 700;
+}
+.phone-tools button:disabled {
+  color: var(--ash);
+  cursor: not-allowed;
+}
+.phone details {
+  margin-top: 12px;
+}
+.phone summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--ash);
+  cursor: pointer;
+}
+.phone details ol {
+  max-height: 260px;
+  overflow: auto;
+  font-size: 0.8125rem;
+}
+.phone details li {
+  padding: 8px 0;
+  border-top: 1px solid var(--slate);
+  overflow-wrap: anywhere;
+}
+
+/* Two phones do not fit beside each other on a real phone, so they scroll sideways. */
+@media (max-width: 660px) {
+  .phones {
+    grid-template-columns: 86% 86%;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    padding-bottom: 12px;
+  }
+  .phone {
+    scroll-snap-align: center;
+  }
+}
+.page > p a,
+.needs a {
+  color: var(--amber);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
