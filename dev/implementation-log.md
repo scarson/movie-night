@@ -4124,3 +4124,7 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   could have spent the hour's allowance through its visitors' browsers. `src/lib/guest-traffic.ts` now refuses a guest
   call whose `Sec-Fetch-Site` header names another site. The rest of the flood is in `docs/security/abuse-surface.md`
   §The accepted trade: writes stayed inside the hourly allowance, and real couples were locked out until it renewed.
+- **The independent two-browser tests** (`e2e/`). Written from the goal alone by an agent that did not see the code, in
+  a package of their own so the app gains no dependency. On `1a321fa` they played 2,234 evenings: 2,041 reached a film
+  and both phones always showed the same one; 17 evenings failed, 10 from the robot or its comparisons and 7 from the
+  page cache fault above. `e2e/README.md` says how to run them and what they do not cover.
