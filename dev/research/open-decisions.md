@@ -5,7 +5,7 @@ correctly and then leaving them scattered across seven research docs, where each
 re-discover them. This is the canonical list. When Sam answers one, record the answer here with a
 date, and update the doc that raised it.
 
-**Last updated:** 2026-12-22. The design calls below were each argued both ways in
+**Last updated:** 2026-12-27. The design calls below were each argued both ways in
 `dev/reports/2026-12-22-design-calls-for-change.md` and `-status-quo.md`; the recommendations are the
 orchestrating agent's, after reading both.
 
@@ -43,6 +43,9 @@ The OAuth callback forces one outbound Google token exchange per hit. No IP keyi
 deliberately: user-keyed rows are bounded and self-pruning, IP-keyed rows are attacker-chosen and
 unbounded, so an IP limiter in D1 becomes the amplifier. This belongs at Cloudflare's edge, not in the
 app.
+**Partly answered 2026-12-27:** guest evenings are limited by address with Cloudflare's rate limiting binding,
+called from `worker.ts` before anything else runs, so no address becomes a row. The OAuth callback still has no
+limit, and `src/lib/guest-traffic.ts` could be extended to cover it.
 
 ### 4. The live adversarial prompt-injection pass
 **Raised by:** `docs/security/prompt-injection.md` §4 — **this is a stated launch gate and is NOT satisfied.**
@@ -326,6 +329,35 @@ group too when nobody else ever took part in its evenings, and keep it otherwise
 Nothing caps it. Each member adds up to about 1 kB of prompt to every round, and the ritual's step
 indicator runs off a phone screen from eight members. **Recommendation:** refuse the seventh. The app is
 built for couples, and the taste map has four person colours.
+
+---
+
+## Evenings on two phones
+
+**Raised by:** `dev/plans/2026-12-27-two-phone-evening.md`, the design for two people choosing a film without
+signing in. The privacy points are argued in `dev/plans/2026-12-27-privacy-draft.md`.
+
+### 24. Does the shared card carry a number?
+Both versions are in `dev/reports/screenshots/2026-12-27-card-*.png`. A finer scale lets a person work out the
+other's answers, so the number can only be 1 or 2, which the line about taste already says. **Recommendation:** no
+number, as built.
+
+### 25. Is the privacy page's wording right?
+It is on the page as a draft: unclaimed evenings are deleted after 24 hours, and Cloudflare keeps 30 days of
+database history, so nothing erased is gone at once. **Recommendation:** approve it as drafted.
+
+### 26. Should database traces and the `workers.dev` address be switched off?
+Cloudflare does not say whether a trace holds the values in a query, which here are codes and answers. Firewall
+rules on `scarson.io` do not cover the `workers.dev` address. **Recommendation:** set `traces.enabled` to `false`
+now, and `workers_dev` and `preview_urls` to `false` once the custom domain is live.
+
+### 27. Should someone be able to remove one kept evening?
+Today the only way is to delete the account. **Recommendation:** add a remove button before launch.
+
+### 28. Is it acceptable that the film hints at the answers?
+Neither phone is sent the other's answers, but someone who has the source code and works out the exact odds could be
+over 95% sure of one answer in about half of evenings. Fewer alternatives, or no line about taste, would lower that.
+**Recommendation:** accept it. The privacy draft says the film can hint at them.
 
 ---
 
