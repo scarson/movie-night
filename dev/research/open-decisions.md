@@ -359,6 +359,15 @@ Neither phone is sent the other's answers, but someone who has the source code a
 over 95% sure of one answer in about half of evenings. Fewer alternatives, or no line about taste, would lower that.
 **Recommendation:** accept it. The privacy draft says the film can hint at them.
 
+The large test run measured the line about taste on its own. Someone who chose "Keep it short" and reads "Furthest apart
+on how long a film should be" would be right 87% of the time in guessing "As long as it takes". Without the line it is 35%.
+
+### 29. Is a lockout during a flood acceptable at launch?
+A flood from many addresses can use up the hour's 300 evenings, and real couples are then refused until the next hour.
+Database writes stay bounded, and request charges do not, as with any public page. Cloudflare Turnstile on starting an evening would tell most scripts from people, but it
+adds a third-party check to the landing page and needs a key from the dashboard. **Recommendation:** launch without it,
+watch for `guest_evenings_full` in the logs, and add it if that appears.
+
 ---
 
 ## Phase 2 — the post-watch rating loop

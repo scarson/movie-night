@@ -38,7 +38,7 @@ They read `JWT_SECRET` from `.dev.vars` to sign in test users, and never print i
 - The flood test ends in FAIL by design of its rules. "Answering with invented cookies" counts a reply of "you have no
   evening" as a success, though nothing is stored. "Starting evenings from 5000 addresses" fails because real couples
   are locked out until the next hour. That one is true, and it is the trade described in
-  `docs/security/abuse-surface.md` §The accepted trade (a bounded bill over an always-open door).
+  `docs/security/abuse-surface.md` §The accepted trade (bounded database writes over an always-open door).
 
 ## Not covered
 

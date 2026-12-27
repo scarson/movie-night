@@ -31,7 +31,8 @@
       <strong>Are you happy with how much the film gives away?</strong>
       Neither phone is ever sent the other person's answers, but any joint choice hints at them. Someone with the
       source code who worked out the exact odds could be over 95% sure of one answer in about half of evenings.
-      Fewer alternatives would lower that. I recommend leaving it, because nobody on a sofa will do that sum.
+      The line on where you differ is the plainest hint: in one case it makes a guess right 87% of the time. I
+      recommend keeping it, because it is what makes the card worth sending.
     </li>
     <li>
       <strong>Can we turn off database traces?</strong>
@@ -45,6 +46,13 @@
     <li>
       <strong>Should people be able to remove one kept evening?</strong>
       Today the only way is to delete the account. I recommend adding a remove button before launch.
+    </li>
+    <li>
+      <strong>Is a lockout during a flood acceptable at launch?</strong>
+      Someone with thousands of addresses can use up the hour's 300 evenings, and real couples are then refused until
+      the next hour. Database writes stay bounded; request charges
+      do not, as with any public page. I recommend launching like this and adding Cloudflare's human check
+      (Turnstile) if the logs show it happening.
     </li>
     <li>
       <strong>May I apply the migration and deploy, when you're ready?</strong>
