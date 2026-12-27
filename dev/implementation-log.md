@@ -4039,3 +4039,25 @@ in the reports it lists. What was built, by area:
 - A tie-break test seeded in the convenient order passes without the fix.
 
 **Not verified:** live model behaviour, a real Google sign-in, a screen reader, production D1.
+
+## Two phones, no sign-up (2026-12-27)
+
+Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 59) at `3bcde99`. The design is
+`dev/plans/2026-12-27-two-phone-evening.md`; the Cloudflare facts behind it, with sources, are in
+`dev/research/2026-12-27-guest-evening-cloudflare-facts.md`. One entry per commit follows.
+
+- **Source-scan tests on Windows.** Six guards compared repo paths with `/` and failed on Windows on unmodified
+  code. They now normalise the separator.
+- **Guest evenings in D1** (`src/lib/guest-evenings.ts`, migration `0006`). Each rule is a condition inside the
+  write: the hourly allowance, the two seats, the first set of answers, the single film. The answers are erased
+  in the transaction that stores the film. Gotcha: `meta.changes` on a DELETE includes rows removed by a cascade,
+  so the sweep counts `RETURNING` rows instead.
+- **`qr` 0.7.2 added.** `npm install` on Windows with npm 11.4 also removed every `libc` field from the lockfile.
+  Those fields tell a Linux install which native binary to fetch, so the lockfile was restored and only the `qr`
+  entries were added. `npm ci --dry-run` accepts it.
+- **Edge limits and the hourly sweep.** `worker.ts` checks Cloudflare's rate limiting binding before Next runs.
+  `runScheduled` used to run the TMDB refresh whatever schedule fired, so the hourly schedule needed its own
+  branch. Gotcha: adding a file that imports `node:fs` early in the program order changed which `Headers` type
+  won, and two untyped header pairs in `scripts/smoke-lib.test.ts` stopped compiling.
+- **The guest API** (`src/app/api/evening/**`). The phone makes its key before it calls, so a repeated start or
+  join returns the same seat. Refusals carry a code, never a reason that separates wrong, expired and full.
