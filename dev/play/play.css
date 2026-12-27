@@ -175,3 +175,9 @@ body {
     scroll-snap-align: center;
   }
 }
+.page > p a,
+.needs a {
+  color: var(--amber);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
