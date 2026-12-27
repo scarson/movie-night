@@ -4120,3 +4120,7 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   configured, Next rendered each static page on every request and shared overlapping renders. The pages are now served
   as built. Gotcha: `opennextjs-cloudflare build` does not fill that cache, so `npm run build:worker` does both, and
   `npm run smoke` checks it.
+- **Calls from other sites are refused.** The flood test started 40 evenings as if from another website. A page anywhere
+  could have spent the hour's allowance through its visitors' browsers. `src/lib/guest-traffic.ts` now refuses a guest
+  call whose `Sec-Fetch-Site` header names another site. The rest of the flood is in `docs/security/abuse-surface.md`
+  §The accepted trade: writes stayed inside the hourly allowance, and real couples were locked out until it renewed.

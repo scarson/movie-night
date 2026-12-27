@@ -92,7 +92,8 @@ route here except keep is unauthenticated. Platform facts and prices below come 
 1. **Per address, at Cloudflare.** `worker.ts` asks the rate limiting bindings before Next or D1 runs. The
    counts stay in Cloudflare's limiter, so no address becomes a row in our database. IPv6 addresses are cut
    to their first 64 bits. The counts are approximate and separate in each Cloudflare location, so this
-   slows one script down and does not bound a total.
+   slows one script down and does not bound a total. A call that a browser says came from another site is
+   refused first, so a hostile page cannot start evenings through its visitors.
 2. **For the whole app, in D1.** `GUEST_EVENINGS_PER_HOUR` (default 300, `0` switches the feature off) is
    checked inside the insert that starts an evening. Every other guest write happens at most once per
    evening, which a test checks by repeating every guest call, so this bounds rows and write cost.
@@ -139,6 +140,11 @@ A flood from many addresses can use up the hour's allowance. Couples who try to 
 busy until the next hour. Evenings already started, and signed-in members, are not affected. This was chosen
 over an unbounded bill. Each refused start logs `guest_evenings_full`. If it happens, Cloudflare Turnstile on
 starting an evening is the next step.
+
+**Tried on 2026-12-27** against the local app with its real limits. 5,000 starts from 5,000 addresses stored 211 evenings,
+which was what was left of the hour's 300, and the rest were refused in 41 seconds. A real couple could not start
+until the next hour. One address, or one IPv6 household, got 10 of 600 through, and a real couple played normally
+meanwhile. 3,600 guessed codes found none. Cloudflare's own limiter was simulated locally, not tested.
 
 The Worker's `workers.dev` address, if it is live, passes through layers 1 to 3 but not through any firewall
 rule on `scarson.io`: see `docs/deploy.md` §Guest evenings (settings, the open `workers.dev` question and an

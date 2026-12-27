@@ -57,6 +57,22 @@ describe("refuseGuestTraffic", () => {
     }
   );
 
+  it.each(["cross-site", "same-site"])("refuses a call a %s page made its visitor send, uncounted", async (from) => {
+    const env = limits();
+    const call = request("POST", "/api/evening");
+    call.headers.set("sec-fetch-site", from);
+    const response = await refuseGuestTraffic(call, env);
+    expect(response?.status).toBe(403);
+    expect(await response?.json()).toEqual({ refusal: "bad_request" });
+    for (const limit of Object.values(env)) expect(limit.limit).not.toHaveBeenCalled();
+  });
+
+  it("lets the app's own pages through", async () => {
+    const call = request("POST", "/api/evening");
+    call.headers.set("sec-fetch-site", "same-origin");
+    expect(await refuseGuestTraffic(call, limits())).toBeNull();
+  });
+
   it("answers 429 in the shape the screens read, and never caches it", async () => {
     const env = limits();
     await refuseGuestTraffic(request("POST", "/api/evening"), env);

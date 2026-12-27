@@ -39,16 +39,27 @@ function addressKey(address: string | null): string {
   return Array.from({ length: 4 }, (_, i) => groups[i] ?? "0").join(":");
 }
 
-/** A 429 when this address has asked too often, or null to let the request through. */
+/**
+ * Browsers say which site a call comes from, and pages cannot change it. Without this
+ * another site could have its visitors use up the hour's evenings from their own
+ * addresses. Over plain HTTP, and outside a browser, the header is missing.
+ */
+function fromAnotherSite(request: Request): boolean {
+  const from = request.headers.get("sec-fetch-site");
+  return from !== null && from !== "same-origin" && from !== "none";
+}
+
+function refusal(reason: EveningRefusal, status: number): Response {
+  return Response.json({ refusal: reason }, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+/** A refusal when another site made the call or this address asks too often; null lets it through. */
 export async function refuseGuestTraffic(request: Request, env: GuestLimits): Promise<Response | null> {
   const path = new URL(request.url).pathname.replace(/\/+$/, "");
   const limit = limitFor(request.method, path, env);
   if (limit === null) return null;
+  if (fromAnotherSite(request)) return refusal("bad_request", 403);
 
   const { success } = await limit.limit({ key: addressKey(request.headers.get("cf-connecting-ip")) });
-  if (success) return null;
-  return Response.json({ refusal: "slow_down" satisfies EveningRefusal }, {
-    status: 429,
-    headers: { "Cache-Control": "no-store" },
-  });
+  return success ? null : refusal("slow_down", 429);
 }
