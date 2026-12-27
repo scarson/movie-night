@@ -248,7 +248,7 @@ In QA mode, flag any code that doesn't match DESIGN.md.
 | Language | TypeScript 6 (strict) |
 | Hosting | Cloudflare Workers (via OpenNext) |
 | Database | Cloudflare D1 (SQLite), binding `DB` |
-| Scheduling | Cron Triggers → Worker `scheduled()` handler (weekly) |
+| Scheduling | Cron Triggers → Worker `scheduled()` handler (weekly refresh, hourly guest sweep) |
 | AI | `@anthropic-ai/sdk` — matching engine, model `claude-sonnet-5` |
 | External data | TMDB API v3 (catalog seed, title search, weekly refresh) |
 | Testing | Vitest 4 (node env; component tests opt into jsdom per-file) |
@@ -258,19 +258,23 @@ In QA mode, flag any code that doesn't match DESIGN.md.
 
 ## Architecture (Key Points)
 
-**Data model** — 13 tables in D1, created by `migrations/0001_initial_schema.sql` and amended by the numbered migrations after it: `users`, `sessions` (refresh-token hashes), `profiles`, `groups`, `group_members`, `movie_sessions`, `session_members`, `recommendations`, `titles`, `rate_limit_log`, plus Phase 2 tables created empty (`watch_history`, `watch_ratings`, `tension_axes`). Groups are the unit of matching — a couple is a group of 2, solo mode is a group of 1.
+**Data model** — 16 tables in D1, created by `migrations/0001_initial_schema.sql` and amended by the numbered migrations after it: `users`, `sessions` (refresh-token hashes), `profiles`, `groups`, `group_members`, `movie_sessions`, `session_members`, `recommendations`, `titles`, `rate_limit_log`, plus Phase 2 tables created empty (`watch_history`, `watch_ratings`, `tension_axes`). `guest_evenings`, `guest_seats` and `guest_usage` hold evenings on two phones, which have no user until someone keeps one. Groups are the unit of matching — a couple is a group of 2, solo mode is a group of 1.
 
 **Matching engine** — `src/lib/matching.ts`: `selectCandidates()` (deterministic candidate pull from `titles`) → `buildMatchingPrompt()` (initial/refinement modes, member-generic so solo falls out of member count) → `callClaude()` via `@anthropic-ai/sdk` → `parseMatchingResponse()` (JSON schema validation, `tmdb_id` resolution against the candidate set); `runMatching()` ties them together. Structured JSON logging on every call. Three limits, all enforced in `src/app/api/movie-sessions/[id]/match/route.ts`: 10 rounds per session (`MAX_ROUNDS_PER_SESSION`, counted via `round_number` in `recommendations`), 30 rounds per user per day (`RATE_LIMITS.match`), and a monthly cap across the whole app (`MONTHLY_MATCH_LIMIT`, default 2000). The last two count rounds asked for, not rounds stored.
 
-**Worker entry** — `worker.ts` wraps OpenNext for HTTP + adds `scheduled()`, which hands off to `runWeeklyRefresh()`. Excluded from `tsconfig.json` because it imports build-time OpenNext artifacts.
+**Guest evenings** — two phones choose a film with no account. `src/lib/guest-evenings.ts` holds every rule, each as a condition inside its SQL write; phones stay in step by polling `GET /api/evening` and showing the film at a shared `reveal_at`. `src/lib/film-picker.ts` picks from `src/config/guest-films.json` (Wikidata facts only) and is a placeholder: it calls no paid model and uses no TMDB data. `worker.ts` applies per-address limits (`src/lib/guest-traffic.ts`) before Next runs, and `GUEST_EVENINGS_PER_HOUR` (default 300, `0` = off) caps the whole app. Design and reasons: `dev/plans/2026-12-27-two-phone-evening.md`.
+
+**Worker entry** — `worker.ts` wraps OpenNext for HTTP + adds `scheduled()`, which hands off to `runScheduled()`. Excluded from `tsconfig.json` because it imports build-time OpenNext artifacts.
 
 **Cron** — `src/lib/cron-handler.ts` (`runWeeklyRefresh`) runs on `0 9 * * 1` (Mondays 09:00 UTC, set in `wrangler.jsonc`). It takes the 200 `titles` rows tried least recently (`last_refresh_attempt_at` null or older than 7 days, most popular first among ties), refetches each from TMDB (`append_to_response=keywords,credits,watch/providers`), and writes back streaming availability, popularity, vote count/average and `last_refreshed_at` in batches of 25. A failed batch is counted and skipped, never retried.
+
+The hourly `30 * * * *` schedule deletes expired guest evenings nobody kept, and does nothing else.
 
 ## Conventions
 
 - Path alias: `@/` → `src/` (configured in tsconfig + vitest)
 - D1 types (`D1Database`, etc.) are ambient globals from `@cloudflare/workers-types`
-- Cloudflare bindings and secrets are declared on `CloudflareEnv` in `env.d.ts`: `DB`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `JWT_SECRET`, `ANTHROPIC_API_KEY`, `TMDB_API_TOKEN`, and optional `MONTHLY_MATCH_LIMIT`
+- Cloudflare bindings and secrets are declared on `CloudflareEnv` in `env.d.ts`: `DB`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `JWT_SECRET`, `ANTHROPIC_API_KEY`, `TMDB_API_TOKEN`, and optional `MONTHLY_MATCH_LIMIT` and `GUEST_EVENINGS_PER_HOUR`
 - Tests live alongside source — vitest collects `src/**/*.test.{ts,tsx}` and `scripts/**/*.test.ts`. The default environment is node; component tests opt in with a `// @vitest-environment jsdom` docblock
 - Tag vocabulary (mood + genre tags shared by profiles and session mood): `src/config/tags.ts`
 
@@ -281,8 +285,9 @@ In QA mode, flag any code that doesn't match DESIGN.md.
 - **Never render AI output as HTML**: No `dangerouslySetInnerHTML` on any Claude-generated text. Prompt injection can put HTML in responses. Text content only, or a safe bold-only parser.
 - **Account deletion anonymizes, never cascades**: Shared records (sessions, recommendations, watch history) keep group history; the deleted user becomes "[deleted user]".
 - **Auth uses `authenticateRequest()` utility, not Next.js middleware**: Middleware can't reliably access D1 on OpenNext/CF Workers.
-- **Cookie prefix `mn-`**: All app cookies use this prefix (`mn-session`, `mn-refresh`, `mn-oauth-state`, `mn-oauth-verifier`).
+- **Cookie prefix `mn-`**: All app cookies use this prefix (`mn-session`, `mn-refresh`, `mn-oauth-state`, `mn-oauth-verifier`, `mn-guest`).
 - **Rough-day toggle is private**: Never expose one member's toggle to other group members — not in API responses, not in UI, not in the taste map (weighting is mentioned generically, never attributed).
+- **Guest answers stay on the server**: `GET /api/evening` never returns the other phone's answers, and nothing may show, log or put them in a URL. The answers are erased in the transaction that stores the film.
 - **Never use `datetime()` in SQL comparisons**: SQLite's `datetime()` returns space-separated timestamps (`2026-03-11 12:00:00`), but JS `toISOString()` returns `T`-separated (`2026-03-11T12:00:00.000Z`). Lexicographic comparison between these formats is always wrong. Use `sqliteIsoNow()` from `src/lib/db.ts` instead — it returns a `strftime()` expression that produces ISO 8601 format.
 
 ### Pitfalls docs
@@ -317,15 +322,19 @@ src/
     api/groups/      # Group create/join/get/leave
     api/movie-sessions/  # Session create, read, match (refinement is a match round)
     api/titles/      # Catalog search + id/popularity reads (title pickers, quick picks)
+    api/evening/     # Guest evening: start, poll, leave, join, answers, keep (no sign-in but keep)
+    api/evenings/    # Evenings an account has kept
     tonight/         # Signed-in hub (group picker, quick vs ritual entry)
     quick/ ritual/   # The two match flows
     results/         # Taste map, ranked list, conversational, refinement
+    evening/ join/ card/  # Two phones, no sign-up: the evening, the scanned link, the shared card
+    evenings/        # Kept evenings
     profile/ privacy/
   components/        # React components per DESIGN.md
-  config/            # tags.ts (mood + genre tag vocabulary)
-  hooks/             # React hooks (use-auth)
+  config/            # tags.ts (mood + genre tag vocabulary), evening-questions.ts, guest-films.json
+  hooks/             # React hooks (use-auth, use-evening)
   lib/               # Core logic: auth, db, matching, tmdb, groups, movie-sessions,
-                     # account, cron-handler, session-flow, reduced-motion
+                     # account, cron-handler, session-flow, reduced-motion, guest-evenings, film-picker
   test/              # Test helpers (fake-d1, contrast) + TMDB fixtures
   types/             # TypeScript interfaces (db.ts — D1 row types incl. auth sessions;
                      # matching.ts — matching request/response shapes)
