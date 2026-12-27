@@ -4064,3 +4064,7 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   the builder writing the abuse document.
 - **The guest API** (`src/app/api/evening/**`). The phone makes its key before it calls, so a repeated start or
   join returns the same seat. Refusals carry a code, never a reason that separates wrong, expired and full.
+- **The guest film list** (`src/config/guest-films.json`, 220 films, from Wikidata facts only). It is built by
+  `scripts/guest-films.mts`; `dev/research/2026-12-27-guest-film-list.md` has the query, the licence and the known
+  weaknesses. Tone and pace come from genres, so they are crude. Gotcha: excluding a film promotes the next most
+  famous one, so read the diff after every rebuild. 32 films are excluded by hand, each with its reason in the code.
