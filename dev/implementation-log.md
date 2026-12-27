@@ -4098,3 +4098,6 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   in a question's first 350 ms are ignored, so a double tap cannot answer the next one. The code is removed from the
   address bar on arrival. The TMDB preconnect moved out of the root layout to the four routes that show posters, so a
   guest evening never contacts TMDB.
+- **Where a card leads, and where kept evenings live** (`/card`, `/evenings`). `/card` is built from the link alone and
+  starts a new evening in one tap. `/evenings` lists what an account kept, and gives signed-in people the two-phone
+  start, because the landing page sends them to `/tonight`.
