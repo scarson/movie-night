@@ -2,7 +2,8 @@
 // ABOUTME: phone is favoured, every question matters, and one evening does not repeat the last.
 
 import { describe, expect, it } from "vitest";
-import { contenders, pickEvening } from "@/lib/film-picker";
+import { contenders, feelsDifferent, pickEvening } from "@/lib/film-picker";
+import { filmAxes } from "@/lib/guest-film-axes";
 import { GUEST_FILMS, guestFilmView } from "@/lib/guest-films";
 import { tasteGap } from "@/lib/taste-gap";
 import { ALL_ANSWERS, QUESTIONS } from "@/test/possible-answers";
@@ -127,6 +128,28 @@ describe("pickEvening over every pair of answers", () => {
       return alike(pick, one) || alike(pick, two) || alike(one, two);
     });
     expect(wrong).toEqual([]);
+  });
+
+  it("always has a third film to offer, whichever two are drawn first", () => {
+    const stuck: string[] = [];
+    for (const [index, mine] of VETOES.entries()) {
+      for (const theirs of VETOES.slice(index)) {
+        const allowed = contenders(answers({ veto: mine }), answers({ veto: theirs })).map(({ film }) => ({
+          film,
+          axes: filmAxes(film),
+        }));
+        for (const first of allowed) {
+          const seconds = allowed.filter((film) => feelsDifferent(film, first));
+          if (seconds.length === 0) stuck.push(`${mine}/${theirs}: ${first.film.title}`);
+          for (const second of seconds) {
+            if (!seconds.some((film) => feelsDifferent(film, second))) {
+              stuck.push(`${mine}/${theirs}: ${first.film.title}, ${second.film.title}`);
+            }
+          }
+        }
+      }
+    }
+    expect(stuck).toEqual([]);
   });
 
   it("gives screens the same view of each film as the film list does, and the gap", () => {

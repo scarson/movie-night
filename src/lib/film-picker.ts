@@ -141,7 +141,7 @@ export function contenders(
 }
 
 /** Another genre for the most part, or clearly lighter or darker. */
-function feelsDifferent(a: RatedFilm, b: RatedFilm): boolean {
+export function feelsDifferent(a: RatedFilm, b: RatedFilm): boolean {
   const shared = a.film.genres.filter((genre) => b.film.genres.includes(genre)).length;
   const all = a.film.genres.length + b.film.genres.length - shared;
   return shared / all < 0.5 || Math.abs(a.axes.tone - b.axes.tone) >= 0.7;

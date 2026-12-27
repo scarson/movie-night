@@ -13,6 +13,11 @@ const CODE_SHAPE = new RegExp(`^[${CODE_ALPHABET}]{${CODE_LENGTH}}$`);
 const generateCode = customAlphabet(CODE_ALPHABET, CODE_LENGTH);
 
 export const CODE_LIFETIME_MS = 10 * 60 * 1000;
+/**
+ * How long after its code runs out a phone still waits. A join that arrived in time
+ * may not be stored yet, and a phone told the code ran out stops asking.
+ */
+export const JOIN_LANDING_MS = 5000;
 export const EVENING_LIFETIME_MS = 24 * 60 * 60 * 1000;
 
 /**
@@ -43,7 +48,7 @@ export async function startEvening(
 ): Promise<string | null> {
   if (currentKey !== null) {
     const current = await viewEvening(db, currentKey);
-    if (current.stage === "inviting") return currentKey;
+    if (current.stage === "inviting" && current.codeExpiresInMs > 0) return currentKey;
   }
 
   const keyHash = await sha256(key);
@@ -201,8 +206,8 @@ function toView(row: ViewRow | null): EveningView {
   if (row.ended_at !== null) return { stage: "ended", id, because: "left" };
   if (row.their_seat === null) {
     const codeExpiresInMs = Date.parse(row.code_expires_at) - now;
-    if (codeExpiresInMs <= 0) return { stage: "ended", id, because: "code_expired" };
-    return { stage: "inviting", id, code: row.code, codeExpiresInMs };
+    if (codeExpiresInMs <= -JOIN_LANDING_MS) return { stage: "ended", id, because: "code_expired" };
+    return { stage: "inviting", id, code: row.code, codeExpiresInMs: Math.max(0, codeExpiresInMs) };
   }
   return {
     stage: "answering",

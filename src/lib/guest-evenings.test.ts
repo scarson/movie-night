@@ -3,6 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CODE_LIFETIME_MS,
+  JOIN_LANDING_MS,
   EVENING_LIFETIME_MS,
   REVEAL_LEAD_MS,
   joinEvening,
@@ -238,9 +239,19 @@ describe("joining", () => {
     expect(await viewEvening(db, "mine")).toMatchObject({ stage: "ended" });
   });
 
+  it("does not call time on a code while a join sent in time could still be landing", async () => {
+    await start("host");
+    const code = await codeOf("host");
+    wait(CODE_LIFETIME_MS + 1);
+    expect(await viewEvening(db, "host")).toMatchObject({ stage: "inviting", codeExpiresInMs: 0 });
+    expect(await join(code, "guest")).toBeNull();
+    expect(await start("again", "host")).toBe("again");
+    expect(await codeOf("again")).not.toBe(code);
+  });
+
   it("tells the host when the code timed out with nobody in", async () => {
     await start("host");
-    wait(CODE_LIFETIME_MS + 1);
+    wait(CODE_LIFETIME_MS + JOIN_LANDING_MS + 1);
     expect(await viewEvening(db, "host")).toMatchObject({ stage: "ended", because: "code_expired" });
   });
 });

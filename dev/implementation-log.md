@@ -4101,3 +4101,7 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
 - **Where a card leads, and where kept evenings live** (`/card`, `/evenings`). `/card` is built from the link alone and
   starts a new evening in one tap. `/evenings` lists what an account kept, and gives signed-in people the two-phone
   start, because the landing page sends them to `/tonight`.
+- **A code's last moment.** A phone told that its code ran out stops asking, but a join that arrived in time could
+  still be stored just after, leaving the second person waiting for nobody. The first phone now waits five more
+  seconds before it is told. Found by an independent review. A new test also proves the picker always has a third film
+  to offer, for every two it could draw first; without one an evening would never finish.
