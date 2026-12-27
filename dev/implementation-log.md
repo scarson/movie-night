@@ -4128,3 +4128,6 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   a package of their own so the app gains no dependency. On `1a321fa` they played 2,234 evenings: 2,041 reached a film
   and both phones always showed the same one; 17 evenings failed, 10 from the robot or its comparisons and 7 from the
   page cache fault above. `e2e/README.md` says how to run them and what they do not cover.
+- **Final build, `0fd00e8`:** 633 more two-browser evenings, 574 reaching a film, all matching, none stuck. The 3
+  failures came from counting how often each phone loaded the same static page. Two "database is locked" errors
+  appeared only while the tests wrote to the database file themselves; 120 evenings without that had none.

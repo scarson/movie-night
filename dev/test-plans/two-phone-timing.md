@@ -8,7 +8,9 @@ less? Automated runs cannot answer this, because people read and think. One sess
 
 1. Put both phones and the computer on the same Wi-Fi.
 2. In the repository, run `npm run migrate:local`, then `npm run preview -- --ip 0.0.0.0`. If Windows asks,
-   allow Node on private networks.
+   allow Node on private networks. On Windows `migrate:local` needs Git Bash, so in PowerShell run this once first:
+   `$env:npm_config_script_shell = "C:\Program Files\Git\bin\bash.exe"`. A database that already has the tables
+   makes `migrate:local` stop with "table users already exists"; carry on with `preview`.
 3. Find the computer's address with `ipconfig` (the IPv4 address, such as 192.168.1.20).
 4. On phone A, open `http://<that address>:8787`. The landing page should appear.
 
