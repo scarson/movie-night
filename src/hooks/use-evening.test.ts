@@ -460,6 +460,37 @@ describe("start, leave and keep", () => {
     expect(evening.current.view).toEqual(INVITING);
   });
 
+  it("lets a second request wait for the first instead of reporting that the screen has gone", async () => {
+    const server = new FakeEvening(revealed());
+    server.on.start = () => (server.now = inviting("e2"));
+    const evening = await open(server);
+    server.roundTripMs = 1000;
+    let started: EveningReply | null | undefined;
+    act(() => {
+      void evening.current.keep();
+      void evening.current.start().then((reply) => (started = reply));
+    });
+    await advance(1000);
+    expect(server.calls).toEqual(["view", "keep", "start"]);
+    expect(started).toBeUndefined();
+    await advance(1000);
+    expect(started).toEqual({ ok: true, view: inviting("e2") });
+    expect(server.mostOpen).toBe(1);
+  });
+
+  it("answers null, and sends nothing more, once the screen has gone", async () => {
+    const server = new FakeEvening(revealed());
+    const { result, unmount } = renderHook(() => useEvening(server));
+    await advance(0);
+    server.roundTripMs = 1000;
+    const replies = [result.current.keep(), result.current.start()];
+    await advance(10);
+    unmount();
+    await advance(5000);
+    expect(await Promise.all(replies)).toEqual([null, null]);
+    expect(server.calls).toEqual(["view", "keep"]);
+  });
+
   it("marks the evening kept", async () => {
     const server = new FakeEvening(revealed());
     const evening = await open(server);

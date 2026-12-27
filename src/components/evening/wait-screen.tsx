@@ -77,7 +77,7 @@ export function WaitScreen({
     <div className={screenClasses}>
       <Lamps yours={sent} theirs={waitingFor === "film"} />
       <div className="mt-lg">
-        <ScreenHeading>{heading}</ScreenHeading>
+        <ScreenHeading stage={waitingFor}>{heading}</ScreenHeading>
       </div>
       <p className="mt-md max-w-[42ch] text-xl/relaxed text-ash">{line}</p>
       {waitingFor === "unsent" && (

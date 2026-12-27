@@ -56,8 +56,11 @@ function keepProblem(refusal: ClientRefusal): string {
 }
 
 interface KeepProps {
+  /** Kept from this phone, though not necessarily by the account signed in here now. */
   kept: boolean;
   account: Account;
+  /** Another request is open. A keep sent after a start would be for the wrong evening. */
+  acting: boolean;
   keep: () => Promise<EveningReply | null>;
   keepOnArrival: boolean;
   onKeepSettled?: () => void;
@@ -65,31 +68,32 @@ interface KeepProps {
   keptHref?: string;
 }
 
-function Keep({ kept, account, keep, keepOnArrival, onKeepSettled, onSignIn, keptHref }: KeepProps) {
+function Keep({ kept, account, acting, keep, keepOnArrival, onKeepSettled, onSignIn, keptHref }: KeepProps) {
   const [pending, setPending] = useState(false);
   const [refusal, setRefusal] = useState<ClientRefusal | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const arrivalHandled = useRef(false);
 
-  const keepNow = async () => {
+  /** False when the screen went away before the reply. */
+  const keepNow = async (): Promise<boolean> => {
     setPending(true);
     setRefusal(null);
     const reply = await keep();
-    if (reply === null) return;
+    if (reply === null) return false;
     setPending(false);
     if (!reply.ok) setRefusal(reply.refusal);
     // The button that was pressed is gone, or on the way back from Google the
     // whole section is below the fold.
     heading.current?.focus();
+    return true;
   };
 
   // Back from Google: the tap that asked for this was made before signing in.
   useEffect(() => {
-    if (!keepOnArrival || account !== "signed-in" || arrivalHandled.current) return;
+    if (!keepOnArrival || account !== "signed-in" || acting || arrivalHandled.current) return;
     arrivalHandled.current = true;
     queueMicrotask(async () => {
-      if (!kept) await keepNow();
-      onKeepSettled?.();
+      if (kept || (await keepNow())) onKeepSettled?.();
     });
   });
 
@@ -106,13 +110,13 @@ function Keep({ kept, account, keep, keepOnArrival, onKeepSettled, onSignIn, kep
       <div role="status">
         {kept && (
           <p className="mt-sm text-base text-cream">
-            Kept in your account.{" "}
-            {keptHref !== undefined && (
+            This evening has been kept.{" "}
+            {signedIn && keptHref !== undefined && (
               <a
                 href={keptHref}
                 className="inline-flex min-h-11 items-center text-amber underline underline-offset-4 hover:text-warm-white"
               >
-                See your evenings
+                See your kept evenings
               </a>
             )}
           </p>
@@ -133,7 +137,7 @@ function Keep({ kept, account, keep, keepOnArrival, onKeepSettled, onSignIn, kep
           {account !== "unknown" && (
             <button
               type="button"
-              disabled={pending}
+              disabled={pending || acting}
               onClick={signedIn ? () => void keepNow() : onSignIn}
               className={`mt-md ${secondaryButtonClasses}`}
             >

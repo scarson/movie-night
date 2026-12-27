@@ -2,7 +2,7 @@
 // ABOUTME: A lost connection is retried by itself; only a code that is not open needs the person.
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { primaryButtonClasses } from "@/components/control-classes";
 import { screenClasses, screenHeadingClasses } from "@/components/evening/screen";
 import { tidyCode, type ClientRefusal, type EveningClient } from "@/lib/evening-client";
@@ -42,6 +42,7 @@ export function JoinScreen({
   const [trouble, setTrouble] = useState<ClientRefusal | null>(null);
   const fieldId = useId();
   const problemId = useId();
+  const field = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (joining === null) return;
@@ -83,6 +84,11 @@ export function JoinScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- onJoined is an event; a new one must not post the join again
   }, [client, joining]);
 
+  // The form was gone while the code was tried, and the code is what needs correcting.
+  useEffect(() => {
+    if (problem !== null) field.current?.focus();
+  }, [problem]);
+
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
     const code = tidyCode(typed);
@@ -105,6 +111,7 @@ export function JoinScreen({
               Code from the other phone
             </label>
             <input
+              ref={field}
               id={fieldId}
               value={typed}
               onChange={(event) => setTyped(event.target.value)}

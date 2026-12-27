@@ -26,6 +26,8 @@ export interface EveningState {
   /** All four answers are given and at least one attempt to send them has failed. */
   unsent: boolean;
   reconnecting: boolean;
+  /** A start, leave or keep is open. Nothing may interrupt it. */
+  acting: boolean;
   /** The film is known and its moment has come. */
   filmShown: boolean;
 }
@@ -35,7 +37,10 @@ export interface Evening extends EveningState {
   back(): void;
   /** Sends or asks now instead of waiting out the backoff. */
   tryNow(): void;
-  /** These resolve to null if the screen went away before the reply. */
+  /**
+   * One at a time: a second waits for the first. Each resolves to null only when
+   * the screen went away before its reply.
+   */
   start(): Promise<EveningReply | null>;
   leave(): Promise<EveningReply | null>;
   keep(): Promise<EveningReply | null>;
@@ -77,8 +82,7 @@ class EveningSession {
   private request: AbortController | null = null;
   /** When the open request left, on this phone's performance.now() clock. */
   private sentAt = 0;
-  /** The open request is a start, leave or keep, which nothing may interrupt. */
-  private acting = false;
+  private lastAct: Promise<unknown> = Promise.resolve();
   /** The open request may have died while the phone slept or was offline. */
   private suspect = false;
 
@@ -95,6 +99,7 @@ class EveningSession {
       justJoined: false,
       unsent: false,
       reconnecting: false,
+      acting: false,
       filmShown: false,
     };
   }
@@ -128,7 +133,7 @@ class EveningSession {
       clearTimeout(this.filmTimer);
       this.request?.abort();
       this.request = null;
-      this.acting = false;
+      this.set({ acting: false });
     };
   };
 
@@ -165,7 +170,7 @@ class EveningSession {
   }
 
   private ask(): void {
-    if (!this.running || this.acting || this.isOver() || document.hidden) return;
+    if (!this.running || this.state.acting || this.isOver() || document.hidden) return;
     const answers = this.answersToSend();
     void this.send((signal) => (answers ? this.client.answer(answers, signal) : this.client.view(signal))).then(
       (reply) => {
@@ -282,19 +287,23 @@ class EveningSession {
 
   tryNow = (): void => this.ask();
 
-  /** A request a person asked for. Polling waits until it is answered. */
-  private async act(
+  /** A request a person asked for. Polling, and any later request, waits until it is answered. */
+  private act(
     call: (signal: AbortSignal) => Promise<EveningReply>,
     apply: (view: EveningView) => void
   ): Promise<EveningReply | null> {
-    if (this.acting) return null;
-    this.acting = true;
-    const reply = await this.send(call);
-    if (reply === null) return null;
-    this.acting = false;
-    if (reply.ok) apply(reply.view);
-    this.schedule();
-    return reply;
+    const result = this.lastAct.then(async () => {
+      if (!this.running) return null;
+      this.set({ acting: true });
+      const reply = await this.send(call);
+      if (reply === null) return null;
+      this.set({ acting: false });
+      if (reply.ok) apply(reply.view);
+      this.schedule();
+      return reply;
+    });
+    this.lastAct = result;
+    return result;
   }
 
   start = () => this.act((signal) => this.client.start(signal), (view) => this.receive(view));

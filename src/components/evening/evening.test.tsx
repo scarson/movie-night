@@ -178,6 +178,30 @@ describe("waiting", () => {
     expect(document.querySelector("[class*=animate-spin]")).toBeNull();
   });
 
+  it("moves focus to the heading when Try now has done its work and gone", async () => {
+    const server = new FakeEvening(answering());
+    await open(server);
+    server.now = "unreachable";
+    await answerAll();
+    button("Try now").focus();
+    server.now = answering();
+    fireEvent.click(button("Try now"));
+    await advance(0);
+    expect(heading().textContent).toBe("Yours are in.");
+    expect(document.activeElement).toBe(heading());
+  });
+
+  it("moves focus to the heading when Start over goes because the film is coming", async () => {
+    const server = new FakeEvening(answering(true));
+    await open(server);
+    await advance(45_000);
+    button("Start over").focus();
+    server.now = revealed(1500);
+    await advance(800);
+    expect(heading().textContent).toBe("That's both of you.");
+    expect(document.activeElement).toBe(heading());
+  });
+
   it("offers a way out after 45 seconds, which starts another evening", async () => {
     const server = new FakeEvening(answering(true));
     server.on.start = () => (server.now = inviting("e2"));
@@ -318,8 +342,8 @@ describe("keeping it", () => {
     fireEvent.click(button("Keep this evening"));
     await advance(0);
     expect(server.count("keep")).toBe(1);
-    expect(announced()).toContain("Kept in your account.");
-    expect(screen.getByRole("link", { name: "See your evenings" }).getAttribute("href")).toBe("/evenings");
+    expect(announced()).toContain("This evening has been kept.");
+    expect(screen.getByRole("link", { name: "See your kept evenings" }).getAttribute("href")).toBe("/evenings");
     expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Keep this evening" }));
   });
 
@@ -329,7 +353,7 @@ describe("keeping it", () => {
     cleanup();
     await open(new FakeEvening(revealed(0, true)), { account: "signed-in" });
     expect(screen.queryByRole("button", { name: /keep/i })).toBeNull();
-    expect(announced()).toContain("Kept in your account.");
+    expect(announced()).toContain("This evening has been kept.");
   });
 
   it("keeps it once by itself when the person is back from signing in", async () => {
@@ -348,6 +372,62 @@ describe("keeping it", () => {
     await advance(0);
     expect(server.count("keep")).toBe(1);
     expect(onKeepSettled).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["signed-out", "unknown"] as const)("claims no account for whoever holds a %s phone", async (account) => {
+    await open(new FakeEvening(revealed(0, true)), { account, keptHref: "/evenings" });
+    expect(announced()).toContain("This evening has been kept.");
+    expect(document.body.textContent).not.toMatch(/your account/i);
+    expect(screen.queryByRole("link", { name: /kept evenings/ })).toBeNull();
+  });
+
+  it("does not leave Start another stuck when a slow keep is still open", async () => {
+    const server = new FakeEvening(revealed());
+    await open(server, { account: "signed-in" });
+    server.on.start = () => (server.now = inviting("e2"));
+    server.roundTripMs = 4000;
+    fireEvent.click(button("Keep this evening"));
+    fireEvent.click(button("Start another"));
+    await advance(8000);
+    expect(server.calls).toEqual(["view", "keep", "start"]);
+    expect(heading().textContent).toMatch(/other phone's camera/);
+  });
+
+  it("cannot keep while another evening is starting, which would keep the wrong one", async () => {
+    const server = new FakeEvening(revealed());
+    await open(server, { account: "signed-in" });
+    server.roundTripMs = 4000;
+    server.now = "busy";
+    fireEvent.click(button("Start another"));
+    await advance(10);
+    expect(button("Keep this evening").hasAttribute("disabled")).toBe(true);
+    fireEvent.click(button("Keep this evening"));
+    await advance(4000);
+    expect(server.count("keep")).toBe(0);
+    expect(button("Keep this evening").hasAttribute("disabled")).toBe(false);
+  });
+
+  it("leaves the next page's address alone when the person has moved on", async () => {
+    const server = new FakeEvening(revealed());
+    const onKeepSettled = vi.fn();
+    const { unmount } = await open(server, { account: "signed-in", keepOnArrival: true, onKeepSettled });
+    expect(onKeepSettled).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    server.now = revealed();
+    server.on.keep = () => {};
+    const slow = await open(server, { account: "signed-in" });
+    server.roundTripMs = 4000;
+    onKeepSettled.mockClear();
+    slow.rerender(
+      <Evening client={server} {...props()} account="signed-in" keepOnArrival onKeepSettled={onKeepSettled} />
+    );
+    await advance(100);
+    expect(server.calls.at(-1)).toBe("keep");
+    slow.unmount();
+    await advance(10_000);
+    expect(onKeepSettled).not.toHaveBeenCalled();
+    unmount();
   });
 
   it("says when keeping failed and leaves a button", async () => {

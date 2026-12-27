@@ -4105,3 +4105,7 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   still be stored just after, leaving the second person waiting for nobody. The first phone now waits five more
   seconds before it is told. Found by an independent review. A new test also proves the picker always has a third film
   to offer, for every two it could draw first; without one an evening would never finish.
+- **Requests from the evening's buttons take turns.** Tapping "Keep" and then "Start another" on a slow connection left
+  the second button on "Starting…" until a reload, because `null` meant both "the screen has gone" and "another request
+  is open". A second request now waits for the first. Focus also moves to the heading when the control that held it
+  disappears, and "This evening has been kept" no longer claims it is in the account signed in now.

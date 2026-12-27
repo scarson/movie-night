@@ -116,6 +116,7 @@ export function Evening({
           kept={view.kept}
           account={account}
           keep={evening.keep}
+          acting={evening.acting}
           keepOnArrival={keepOnArrival}
           onKeepSettled={onKeepSettled}
           onSignIn={onSignIn}

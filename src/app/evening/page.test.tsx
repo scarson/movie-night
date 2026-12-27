@@ -104,8 +104,8 @@ describe("/evening", () => {
     replies["GET /api/evening"] = () => Response.json(REVEALED);
     replies["POST /api/evening/keep"] = () => Response.json({ ...REVEALED, kept: true });
     await open();
-    expect(await screen.findByText(/Kept in your account/)).toBeDefined();
-    expect(screen.getByRole("link", { name: "See your evenings" }).getAttribute("href")).toBe("/evenings");
+    expect(await screen.findByText(/This evening has been kept/)).toBeDefined();
+    expect(screen.getByRole("link", { name: "See your kept evenings" }).getAttribute("href")).toBe("/evenings");
     await waitFor(() => expect(window.location.search).toBe(""));
     expect(calls).toEqual(["GET /api/evening", "POST /api/evening/keep"]);
   });

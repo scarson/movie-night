@@ -131,6 +131,7 @@ describe("arriving from the QR code", () => {
     expect((await screen.findByRole("alert")).textContent).toMatch(/isn't open.*one other phone.*ten minutes/);
     expect(field().value).toBe("K7M4PQ");
     expect(field().getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    expect(document.activeElement).toBe(field());
     expect(screen.getByRole("button", { name: "Start your own" })).toBeDefined();
     expect(router.replace).not.toHaveBeenCalled();
   });
@@ -158,6 +159,7 @@ describe("typing the code", () => {
     type(value);
     submit();
     expect(screen.getByRole("alert").textContent).toMatch(/six letters and numbers/);
+    expect(document.activeElement).toBe(field());
     expect(joins).toHaveLength(0);
   });
 

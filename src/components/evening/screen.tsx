@@ -19,10 +19,13 @@ export function ScreenHeading({
   children,
   className = screenHeadingClasses,
   describedBy,
+  stage,
 }: {
   children: React.ReactNode;
   className?: string;
   describedBy?: string;
+  /** Changes when the screen changes in place, which can remove the control that had focus. */
+  stage?: string;
 }) {
   const ref = useRef<HTMLHeadingElement>(null);
   const bounds = useContext(FocusBounds);
@@ -33,6 +36,10 @@ export function ScreenHeading({
       bounds !== null && focused !== null && focused !== document.body && !bounds.current?.contains(focused);
     if (!inUseElsewhere) ref.current?.focus({ preventScroll: bounds !== null });
   }, [bounds]);
+
+  useEffect(() => {
+    if (document.activeElement === document.body) ref.current?.focus({ preventScroll: bounds !== null });
+  }, [bounds, stage]);
 
   // The heading is not a control, so the ring the browser may draw on it when a
   // page opens would only suggest that it is one. `!` because the global
