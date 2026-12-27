@@ -611,6 +611,9 @@ describe("loadMigration", () => {
     expect(results.map((row) => row.name)).toEqual([
       "group_members",
       "groups",
+      "guest_evenings",
+      "guest_seats",
+      "guest_usage",
       "movie_sessions",
       "profiles",
       "rate_limit_log",
