@@ -4109,3 +4109,6 @@ Branch `claude/two-phone-evening`, on top of `claude/blissful-bohr-5mwupz` (PR 5
   the second button on "Starting…" until a reload, because `null` meant both "the screen has gone" and "another request
   is open". A second request now waits for the first. Focus also moves to the heading when the control that held it
   disappears, and "This evening has been kept" no longer claims it is in the account signed in now.
+- **A typed code costs six taps, not seven.** Found by the goal-based tests. `/join` puts the cursor in the field, and
+  the join is sent at the sixth character. The page says so beforehand, which WCAG 3.2.2 (no surprise changes on input)
+  requires. Focus alone was not enough, because an iPhone may not raise its keyboard without a tap on the field.

@@ -42,6 +42,7 @@ export function JoinScreen({
   const [trouble, setTrouble] = useState<ClientRefusal | null>(null);
   const fieldId = useId();
   const problemId = useId();
+  const hintId = useId();
   const field = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -84,10 +85,19 @@ export function JoinScreen({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- onJoined is an event; a new one must not post the join again
   }, [client, joining]);
 
-  // The form was gone while the code was tried, and the code is what needs correcting.
+  // Typing the code is the one thing to do here, whether the form has just opened or
+  // has come back because the code needs correcting.
   useEffect(() => {
-    if (problem !== null) field.current?.focus();
-  }, [problem]);
+    if (joining === null) field.current?.focus();
+  }, [joining, problem]);
+
+  const type = (value: string) => {
+    setTyped(value);
+    const code = tidyCode(value);
+    if (code.length !== CODE_LENGTH) return;
+    setProblem(null);
+    setJoining(code);
+  };
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -114,16 +124,19 @@ export function JoinScreen({
               ref={field}
               id={fieldId}
               value={typed}
-              onChange={(event) => setTyped(event.target.value)}
+              onChange={(event) => type(event.target.value)}
               autoCapitalize="characters"
               autoComplete="off"
               autoCorrect="off"
               spellCheck={false}
               enterKeyHint="go"
               aria-invalid={problem !== null}
-              aria-describedby={problem === null ? undefined : problemId}
+              aria-describedby={problem === null ? hintId : `${problemId} ${hintId}`}
               className="mt-sm min-h-14 w-full max-w-[280px] rounded-control border border-ash bg-charcoal px-md text-[1.75rem] font-bold uppercase tabular-nums tracking-wider text-warm-white"
             />
+            <p id={hintId} className="mt-sm text-sm text-ash">
+              It joins by itself after the sixth character.
+            </p>
             {problem !== null && (
               <p id={problemId} role="alert" className="mt-sm max-w-[42ch] text-base text-cream">
                 {problem}

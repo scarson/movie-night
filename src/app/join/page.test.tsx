@@ -130,7 +130,7 @@ describe("arriving from the QR code", () => {
     await arrive("/join#K7M4PQ");
     expect((await screen.findByRole("alert")).textContent).toMatch(/isn't open.*one other phone.*ten minutes/);
     expect(field().value).toBe("K7M4PQ");
-    expect(field().getAttribute("aria-describedby")).toBe(screen.getByRole("alert").id);
+    expect(field().getAttribute("aria-describedby")).toContain(screen.getByRole("alert").id);
     expect(document.activeElement).toBe(field());
     expect(screen.getByRole("button", { name: "Start your own" })).toBeDefined();
     expect(router.replace).not.toHaveBeenCalled();
@@ -143,13 +143,17 @@ describe("typing the code", () => {
     expect(screen.getAllByRole("textbox")).toEqual([field()]);
     expect(field().getAttribute("autocapitalize")).toBe("characters");
     expect(field().getAttribute("autocomplete")).toBe("off");
+    expect(document.activeElement).toBe(field());
     expect(joins).toHaveLength(0);
   });
 
-  it("accepts lower case and spaces", async () => {
+  it("joins by itself at the sixth character, as it says it will, in lower case and with spaces", async () => {
     await arrive("/join");
+    const hint = document.getElementById(field().getAttribute("aria-describedby") ?? "");
+    expect(hint?.textContent).toMatch(/joins by itself/);
+    type("k7m 4p");
+    expect(joins).toHaveLength(0);
     type("k7m 4pq");
-    submit();
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/evening"));
     expect(joins.map(({ code }) => code)).toEqual(["K7M4PQ"]);
   });
@@ -167,11 +171,9 @@ describe("typing the code", () => {
     answer = refused("code_not_open", 404);
     await arrive("/join");
     type("K7M4PX");
-    submit();
     await screen.findByRole("alert");
     answer = joined;
     type("K7M4PQ");
-    submit();
     await waitFor(() => expect(router.replace).toHaveBeenCalledWith("/evening"));
   });
 });
